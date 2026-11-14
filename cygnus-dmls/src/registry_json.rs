@@ -1,9 +1,10 @@
 //! Strict, bounded parser for the per-merge device-root registry argument.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use cygnus_core::{Kind, Principal};
+use ed25519_zebra::VerificationKey;
 use rezzy_json::{to_canonical_string, Value};
 
 use crate::device_root::{DeviceRoot, DeviceRootRegistry};
@@ -52,30 +53,32 @@ pub fn parse_registry_json(input: &str) -> Result<DeviceRootRegistry, &'static s
             return Err("registry_master_order");
         }
         previous = Some(principal.to_owned());
-        master_keys.push((principal.to_owned(), bytes32(item, "key")?));
+        master_keys.push((principal.to_owned(), public_key32(item, "key")?));
     }
     let mut registry = DeviceRootRegistry::new(master_keys);
 
-    let mut last_root: Option<(String, u64, u64)> = None;
+    let mut last_roots = BTreeMap::<String, (u64, u64)>::new();
     let mut root_keys = BTreeSet::new();
     for item in roots {
         let principal = string(item, "principal")?;
         require_principal(principal)?;
         let height = uint(item, "userEpochHeight")?;
         let generation = uint(item, "generation")?;
-        let order = (principal.to_owned(), height, generation);
-        if last_root.as_ref().is_some_and(|prev| prev >= &order)
-            || !root_keys.insert((principal.to_owned(), generation))
+        let order = (height, generation);
+        if last_roots
+            .get(principal)
+            .is_some_and(|previous| previous >= &order)
+            || !root_keys.insert((principal.to_owned(), height, generation))
         {
             return Err("registry_root_order");
         }
-        last_root = Some(order);
+        last_roots.insert(principal.to_owned(), order);
         registry
             .install_root(DeviceRoot {
                 principal: principal.to_owned(),
                 user_epoch_height: height,
                 generation,
-                self_signing_key: bytes32(item, "selfSigningKey")?,
+                self_signing_key: public_key32(item, "selfSigningKey")?,
             })
             .map_err(|_| "registry_root")?;
     }
@@ -95,7 +98,7 @@ pub fn parse_registry_json(input: &str) -> Result<DeviceRootRegistry, &'static s
     }
     let mut revoked_keys = BTreeSet::new();
     for item in revoked {
-        let key = decode32(item.as_str().ok_or("registry_revoked")?)?;
+        let key = decode_public_key32(item.as_str().ok_or("registry_revoked")?)?;
         if !revoked_keys.insert(key) {
             return Err("registry_duplicate_revocation");
         }
@@ -128,8 +131,14 @@ fn decode32(value: &str) -> Result<[u8; 32], &'static str> {
     decoded.try_into().map_err(|_| "registry_key")
 }
 
-fn bytes32(value: &Value, name: &'static str) -> Result<[u8; 32], &'static str> {
-    decode32(string(value, name)?)
+fn public_key32(value: &Value, name: &'static str) -> Result<[u8; 32], &'static str> {
+    decode_public_key32(string(value, name)?)
+}
+
+fn decode_public_key32(value: &str) -> Result<[u8; 32], &'static str> {
+    let key = decode32(value)?;
+    VerificationKey::try_from(key).map_err(|_| "registry_key")?;
+    Ok(key)
 }
 
 fn require_principal(value: &str) -> Result<(), &'static str> {
@@ -144,11 +153,16 @@ mod tests {
     use super::*;
 
     const USER: &str = "@BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
+    const OTHER_USER: &str = "@CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg";
+
+    fn key(seed: u8) -> [u8; 32] {
+        <[u8; 32]>::from(ed25519_zebra::SigningKey::from([seed; 32]).verification_key())
+    }
 
     fn payload(roots: &str) -> String {
         let json = format!(
             r#"{{"masterKeys":[{{"principal":"{USER}","key":"{}"}}],"roots":{roots},"certificates":[],"revoked":[]}}"#,
-            B64.encode([7_u8; 32])
+            B64.encode(key(7))
         );
         to_canonical_string(&Value::parse_strict(&json).unwrap()).unwrap()
     }
@@ -161,11 +175,7 @@ mod tests {
                 B64.encode(key)
             )
         };
-        let json = payload(&format!(
-            "[{},{}]",
-            root(7, 1, [8; 32]),
-            root(7, 2, [9; 32])
-        ));
+        let json = payload(&format!("[{},{}]", root(7, 1, key(8)), root(7, 2, key(9))));
         assert!(parse_registry_json(&json).is_ok());
     }
 
@@ -173,11 +183,77 @@ mod tests {
     fn rejects_duplicate_or_out_of_order_roots() {
         let root = format!(
             r#"{{"principal":"{USER}","userEpochHeight":7,"generation":1,"selfSigningKey":"{}"}}"#,
-            B64.encode([8_u8; 32])
+            B64.encode(key(8))
         );
         assert_eq!(
             parse_registry_json(&payload(&format!("[{root},{root}]"))).unwrap_err(),
             "registry_root_order"
+        );
+    }
+
+    #[test]
+    fn accepts_interleaved_principal_root_chains() {
+        let roots = format!(
+            r#"[
+                {{"principal":"{USER}","userEpochHeight":7,"generation":1,"selfSigningKey":"{}"}},
+                {{"principal":"{OTHER_USER}","userEpochHeight":3,"generation":1,"selfSigningKey":"{}"}},
+                {{"principal":"{USER}","userEpochHeight":7,"generation":2,"selfSigningKey":"{}"}}
+            ]"#,
+            B64.encode(key(8)),
+            B64.encode(key(9)),
+            B64.encode(key(10)),
+        );
+        let masters = format!(
+            r#"[{{"principal":"{USER}","key":"{}"}},{{"principal":"{OTHER_USER}","key":"{}"}}]"#,
+            B64.encode(key(7)),
+            B64.encode(key(11)),
+        );
+        let json =
+            format!(r#"{{"masterKeys":{masters},"roots":{roots},"certificates":[],"revoked":[]}}"#);
+        let canonical = to_canonical_string(&Value::parse_strict(&json).unwrap()).unwrap();
+        assert!(parse_registry_json(&canonical).is_ok());
+    }
+
+    #[test]
+    fn accepts_generation_restart_at_a_new_user_epoch_height() {
+        let root = |height, generation, key: [u8; 32]| {
+            format!(
+                r#"{{"principal":"{USER}","userEpochHeight":{height},"generation":{generation},"selfSigningKey":"{}"}}"#,
+                B64.encode(key)
+            )
+        };
+        let json = payload(&format!(
+            "[{},{},{}]",
+            root(7, 1, key(8)),
+            root(7, 2, key(9)),
+            root(8, 1, key(10))
+        ));
+        assert!(parse_registry_json(&json).is_ok());
+    }
+
+    #[test]
+    fn rejects_malformed_ed25519_master_and_root_keys() {
+        let malformed_key = (0..=u8::MAX)
+            .map(|byte| [byte; 32])
+            .find(|candidate| VerificationKey::try_from(*candidate).is_err())
+            .expect("at least one repeated byte string is not an Ed25519 point");
+        let malformed = B64.encode(malformed_key);
+        let bad_master = format!(
+            r#"{{"masterKeys":[{{"principal":"{USER}","key":"{malformed}"}}],"roots":[],"certificates":[],"revoked":[]}}"#
+        );
+        assert_eq!(
+            parse_registry_json(
+                &to_canonical_string(&Value::parse_strict(&bad_master).unwrap()).unwrap()
+            )
+            .unwrap_err(),
+            "registry_key"
+        );
+        let bad_root = format!(
+            r#"[{{"principal":"{USER}","userEpochHeight":7,"generation":1,"selfSigningKey":"{malformed}"}}]"#
+        );
+        assert_eq!(
+            parse_registry_json(&payload(&bad_root)).unwrap_err(),
+            "registry_key"
         );
     }
 

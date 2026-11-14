@@ -388,8 +388,9 @@ Rules:
 
 1. **Bounds.** The 262,144-byte cap binds first; additionally each of
    `masterKeys`, `roots`, `certificates` and `revoked` is at most 4,096 entries.
-   Duplicate principals, duplicated `(principal, generation)` roots, and
-   duplicated device keys are `bad_argument` rather than last-one-wins.
+   Duplicate principals, duplicated `(principal, userEpochHeight, generation)`
+   roots, and duplicated device keys are `bad_argument` rather than
+   last-one-wins.
 2. **`masterKeys`.** One 32-byte key per user principal, sorted by principal.
    `DeviceCertificate::parse_and_verify` uses it to check the certificate chain,
    so an absent entry means the principal cannot be pinned.
@@ -397,9 +398,9 @@ Rules:
    ascending by `(userEpochHeight, generation)`, starting at generation 1 for
    each height and advancing by exactly one within a height. Wasm replays
    `DeviceRootRegistry::install_root`, so a gap, a conflict at the same height
-   and generation, or a backwards height is `bad_argument`. Only the last root
-   per principal is retained; the earlier entries exist to re-validate the
-   chain.
+   and generation, or a backwards height is `bad_argument`. Generation restarts
+   at 1 when the user-epoch height advances. Only the last root per principal is
+   retained; earlier entries re-validate the chain.
 4. **`certificates`.** Every certificate verified against a master key,
    **including stale ones** for rotated or revoked devices: merge planning needs
    them to recognise a member and plan a Remove. `principal` is the auth-event
@@ -410,16 +411,22 @@ Rules:
    `(principal, device_id)`.
 5. **`revoked`.** Device keys, 32 bytes each, whether or not they appear in
    `certificates`. Wasm calls `DeviceRootRegistry::revoke` for each.
-6. **Trust and scope.** The roots and certificates are **re-verified in wasm**;
-   Hydrogen's resolution is not trusted. Revocations cannot be re-derived from a
-   device key, so they are Hydrogen's assertion, accepted only within the branch
-   auth-event scope below. A leaf whose key has no master key, root or
+6. **Trust boundary.** Wasm verifies each certificate against the supplied
+   master key and checks that the supplied roots form a valid sequence. It does
+   **not** authenticate the supplied master keys or prove that a root,
+   certificate, or revocation appeared in a requested branch's auth-event
+   ancestry. In particular, roots and revocations are assertions from the
+   caller. The caller that builds `registryJson` MUST use verified 00FC state;
+   callers MUST treat that registry builder as trusted. The bounded parser
+   protects against malformed input, but does not make an untrusted registry
+   source safe. A leaf whose key has no supplied master key, root, or
    certificate resolves to `MergeError::UncertifiedDevice`, i.e. `rejected` —
    never a Megolm fallback and never "unknown device allowed".
-7. **Scope.** Entries MUST come only from the auth events of the `requested`
-   branches, not from current room state and not from the whole room history. A
-   member that is not in that ancestry must not appear; a needed member that is
-   absent surfaces as an uncertified leaf.
+7. **Scope.** The caller MUST build entries only from auth events in the
+   `requested` branches, not from current room state or the whole room history.
+   Wasm cannot enforce this scope from `registryJson` alone. A member absent
+   from the supplied registry surfaces as an uncertified leaf; an out-of-scope
+   entry cannot be detected by wasm and violates the caller's obligation.
 8. **Never cached.** Every `dmlsPlanMerge` and `dmlsMerge` call takes a fresh
    `registryJson`, scoped to that call's `requestedJson`. Caching a previous
    value is a security bug, because revocation and rotation are exactly what it
