@@ -557,8 +557,13 @@ fn parse_key_packages(
         .iter()
         .map(|key_package| {
             let mut bytes = key_package.as_slice();
-            KeyPackageIn::tls_deserialize(&mut bytes)
-                .map_err(mls)?
+            let parsed = KeyPackageIn::tls_deserialize(&mut bytes).map_err(mls)?;
+            // The caller's bytes are what gets identified and committed to, so
+            // a valid prefix followed by anything else is not that KeyPackage.
+            if !bytes.is_empty() {
+                return Err(EngineError::BadArgument("key_packages"));
+            }
+            parsed
                 .validate(provider.crypto(), ProtocolVersion::Mls10)
                 .map_err(mls)
         })
@@ -2224,6 +2229,15 @@ mod tests {
         let (carol_kp, _) = package_bytes(&signer(CAROL, "CAROL1", 3));
         let error = merge(&mut a, &alice, &both, &registry, &[carol_kp]).unwrap_err();
         assert_eq!(error.code(), "bad_argument");
+        assert_eq!(a.export(), before);
+        // A valid KeyPackage followed by stray bytes is not that KeyPackage.
+        let mut padded = dave_kp.clone();
+        padded.push(0);
+        assert!(merge(&mut a, &alice, &both, &registry, &[padded.clone()]).is_err());
+        assert_eq!(a.export(), before);
+        // The direct Add path refuses it too, rather than committing a prefix.
+        let tip = both[0].clone();
+        assert!(commit(&mut a, &alice, &tip, &CommitOp::Add(padded)).is_err());
         assert_eq!(a.export(), before);
 
         let outcome = merge(&mut a, &alice, &both, &registry, &[dave_kp]);
