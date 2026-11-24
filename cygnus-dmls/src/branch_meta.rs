@@ -482,6 +482,13 @@ impl<'a> Reader<'a> {
         Ok(n)
     }
 
+    /// A leaf index: a plain `u32`. Unlike [`Self::len`] it is not an element
+    /// count, so it must not be bounded by the remaining input.
+    fn index(&mut self) -> Result<usize, MergeError> {
+        usize::try_from(u32::from_be_bytes(self.array()?))
+            .map_err(|_| MergeError::Invalid("branch metadata leaf index"))
+    }
+
     fn bytes(&mut self) -> Result<&'a [u8], MergeError> {
         let n = self.len()?;
         self.take(n)
@@ -531,7 +538,7 @@ impl<'a> Reader<'a> {
         };
         let leaf_index = match self.take(1)?[0] {
             0 => None,
-            1 => Some(self.len()?),
+            1 => Some(self.index()?),
             _ => return Err(MergeError::Invalid("leaf index flag")),
         };
         Ok(LeafRecord {
@@ -613,6 +620,19 @@ mod tests {
         meta.removed.insert(member("D2"), leaf("D2", 1));
         meta.external_joiners.insert(member("D3"));
 
+        let encoded = meta.encode();
+        assert_eq!(BranchMeta::decode(&encoded).unwrap(), meta);
+    }
+
+    /// A leaf index is not a count. A large index on the last record, with
+    /// little input left after it, must still decode.
+    #[test]
+    fn metadata_round_trips_a_leaf_index_larger_than_the_remaining_input() {
+        let mut meta = BranchMeta::default();
+        meta.members.insert(
+            member("D1"),
+            LeafRecord::new(leaf("D1", 0)).with_leaf_index(60_000),
+        );
         let encoded = meta.encode();
         assert_eq!(BranchMeta::decode(&encoded).unwrap(), meta);
     }
