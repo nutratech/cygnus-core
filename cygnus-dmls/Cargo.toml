@@ -20,7 +20,15 @@ openmls_rust_crypto = "0.5.1"
 base64 = "0.23"
 blake3 = { version = "1.5", default-features = false }
 rezzy-json = { git = "https://gitlab.com/wombat-foundation/rezzy.git", branch = "dev" }
+cygnus-log = { path = "../cygnus-log", default-features = false }
 thiserror = "2"
+
+[features]
+default = []
+# Emit `trace!`/`debug!` events through `cygnus-log`. Off by default: the macros
+# compile to nothing, so wasm and protocol builds pull no logging stack.
+# `RUST_LOG=debug cargo test -p cygnus-dmls --features logging` shows them.
+logging = ["cygnus-log/logging"]
 
 [dev-dependencies]
 hex = "0.4"

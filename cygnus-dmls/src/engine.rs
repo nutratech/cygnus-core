@@ -571,6 +571,18 @@ fn parse_key_packages(
 }
 
 #[allow(clippy::too_many_lines)]
+#[cfg_attr(not(feature = "logging"), allow(dead_code))]
+fn op_name(op: &CommitOp) -> &'static str {
+    match op {
+        CommitOp::Add(_) => "add",
+        CommitOp::AddAll(_) => "add_all",
+        CommitOp::Remove(_) => "remove",
+        CommitOp::SelfUpdate => "self_update",
+        CommitOp::Merge { .. } => "merge",
+    }
+}
+
+#[allow(clippy::too_many_lines)]
 fn commit_inner(
     entry: &mut GroupEntry,
     signer: &Signer,
@@ -579,6 +591,12 @@ fn commit_inner(
     op: &CommitOp,
     plan: &PlanSummary,
 ) -> Result<CommitOut, EngineError> {
+    cygnus_log::debug!(
+        base_epoch = base.id.mls_epoch,
+        op = op_name(op),
+        sender = %signer.member_key().to_wire(),
+        "build dmls commit"
+    );
     let group_id = entry.group_id();
     let base_id = base.id.commit_id;
     let resolves: BTreeSet<[u8; 32]> = merged.iter().map(|r| r.id.commit_id).collect();
@@ -1311,6 +1329,13 @@ fn apply_event(
         Ok(parsed) => parsed,
         Err(error) => return Ok(ApplyOutcome::Rejected(error.code())),
     };
+    cygnus_log::debug!(
+        event_type,
+        sender = %ctx.sender.to_wire(),
+        base_epoch = parsed.base.id.mls_epoch,
+        resolves = parsed.resolves.len(),
+        "apply dmls commit"
+    );
     for reference in parsed.resolves.iter().chain([&parsed.base]) {
         if let Some(event) = &reference.event_id {
             if !ctx.ancestors.contains(event) {
@@ -1493,7 +1518,15 @@ pub fn plan_merge(
         leaf.group_id == group_id && !(for_update && leaf.source == LeafSource::KeyPackage)
     };
     match plan_with_device_roots(requested_ids, &held, &group_id, registry, &verify) {
-        Ok(plan) => Ok(PlanOutcome::Planned(plan)),
+        Ok(plan) => {
+            cygnus_log::debug!(
+                members = plan.members.len(),
+                removes = plan.removes.len(),
+                adds = plan.adds.len(),
+                "planned dmls merge"
+            );
+            Ok(PlanOutcome::Planned(plan))
+        }
         Err(MergeError::MissingBaseState { .. }) => Ok(PlanOutcome::Deferred("missing_base_state")),
         Err(MergeError::UncertifiedDevice(_)) => Ok(PlanOutcome::Rejected("uncertified_device")),
         Err(_) => Ok(PlanOutcome::Rejected("merge")),

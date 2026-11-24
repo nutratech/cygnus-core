@@ -345,6 +345,7 @@ dependencies = [
  "base64",
  "blake3",
  "cygnus-core",
+ "cygnus-log",
  "ed25519-zebra",
  "getrandom 0.2.17",
  "hex",
@@ -353,6 +354,13 @@ dependencies = [
  "openmls_rust_crypto",
  "rezzy-json",
  "thiserror",
+]
+
+[[package]]
+name = "cygnus-log"
+version = "0.0.1"
+dependencies = [
+ "tracing",
 ]
 
 [[package]]

@@ -266,6 +266,11 @@ impl BranchMeta {
 
     /// Serialize with a version tag and explicit lengths.
     pub(crate) fn encode(&self) -> Vec<u8> {
+        cygnus_log::trace!(
+            members = self.members.len(),
+            removed = self.removed.len(),
+            "encode branch metadata"
+        );
         let mut out = Vec::new();
         out.extend_from_slice(&VERSION.to_be_bytes());
         put_records(&mut out, &self.members);
@@ -288,6 +293,7 @@ impl BranchMeta {
         if bytes.is_empty() {
             return Ok(Self::default());
         }
+        cygnus_log::trace!(len = bytes.len(), "decode branch metadata");
         let mut r = Reader { buf: bytes };
         if u16::from_be_bytes(r.array()?) != VERSION {
             return Err(MergeError::Invalid("branch metadata version"));

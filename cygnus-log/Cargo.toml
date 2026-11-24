@@ -1,0 +1,19 @@
+[package]
+name = "cygnus-log"
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.89"
+authors = ["Shane Jaroch <shane@nutra.tk>"]
+license = "MIT OR Apache-2.0"
+repository = "https://git.nutra.tk/gamesguru/cygnus-core"
+description = "Small stderr tracing subscriber shared by Cygnus crates."
+keywords = ["logging", "tracing"]
+categories = ["development-tools::debugging"]
+publish = false
+
+[features]
+default = []
+logging = ["dep:tracing"]
+
+[dependencies]
+tracing = { version = "0.1.44", optional = true, default-features = false }
