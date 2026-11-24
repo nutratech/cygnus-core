@@ -33,6 +33,10 @@ logging = ["cygnus-log/logging"]
 [dev-dependencies]
 hex = "0.4"
 
+[[bench]]
+name = "scale"
+harness = false
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # OpenMLS refuses to compile for wasm32 without this feature (randomness and
 # time use JavaScript APIs). Keeping it target-scoped avoids pulling
