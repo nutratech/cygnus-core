@@ -2,3 +2,4 @@ target/
 spec/
 tests/vectors/
 tools/reference_models/
+docs/sessions/

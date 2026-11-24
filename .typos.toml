@@ -6,4 +6,4 @@ extend-ignore-re = ["[A-Za-z0-9_-]{40,}"]
 
 [files]
 # Vendored verbatim from the proposals repo; do not rewrite or spell-check.
-extend-exclude = ["Cargo.lock", "tests/vectors/", "tools/reference_models/"]
+extend-exclude = ["Cargo.lock", "tests/vectors/", "tools/reference_models/", "docs/sessions"]
