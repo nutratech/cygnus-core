@@ -2,7 +2,9 @@
 
 Status: **analysis**. This records where a membership Commit's cost comes from,
 what was measured, and the one design question that bounds group size today. It
-does not change the wire format.
+does not change the wire format. The current API contract and tree-transport
+open question are in
+[`dmls-wasm-api.md`](dmls-wasm-api.md#22-ratchet-tree-transport-and-commit-size).
 
 Measured figures come from `cygnus-dmls/benches/scale.rs` on one machine with
 the optimized bench profile. Bounds marked "derived" are read from the code.
@@ -32,7 +34,8 @@ Plain MLS/TreeKEM updates the ratchet tree locally from each Commit and puts
 only the UpdatePath on the wire. The tree reaches a new member through the
 Welcome.
 
-Do not confuse this with `MlsGroupCreateConfig::use_ratchet_tree_extension(true)`
+Do not confuse this with
+`MlsGroupCreateConfig::use_ratchet_tree_extension(true)`
 (`cygnus-dmls/src/engine.rs:267`, `:311`, `:879`), which configures **Welcomes**
 and group creation. A Welcome carrying the tree is ordinary MLS.
 
@@ -77,9 +80,9 @@ forks into one Commit.
 
 ## Derived bounds
 
-Let `n` be the group size, `k` the number removed, `m` the concurrent
-removers, `f` the held extremities, `r` removals per branch, and `S` the
-provider snapshot size.
+Let `n` be the group size, `k` the number removed, `m` the concurrent removers,
+`f` the held extremities, `r` removals per branch, and `S` the provider snapshot
+size.
 
 | Operation             | Time                                            | Space                 |
 | --------------------- | ----------------------------------------------- | --------------------- |
@@ -130,9 +133,9 @@ recipient, embedding the same Welcome bytes and substituting that recipient's
 one `welcome` for every recipient" (`cygnus-dmls/src/api.rs:745`).
 
 So OpenMLS produces one Welcome for the batch, and Cygnus sends that same O(n)
-message to each of the k recipients: O(k·n) total, O(n) per recipient, and
-O(n²) for a subgroup of n. Welcomes are subject to the same content cap, which
-is why large groups must be built in chunks.
+message to each of the k recipients: O(k·n) total, O(n) per recipient, and O(n²)
+for a subgroup of n. Welcomes are subject to the same content cap, which is why
+large groups must be built in chunks.
 
 ## The ceiling
 
@@ -161,7 +164,40 @@ removing `with_tree = true` from the per-Commit `GroupInfo`.
 
 - Removing the tree from per-Commit `GroupInfo`: one Remove becomes O(log n)
   bytes, and the 60,000-byte ceiling stops bounding membership.
-- Measuring a heavily blanked tree: the UpdatePath term can grow toward O(n),
-  but only becomes visible once the tree no longer dominates.
+- Measuring a heavily blanked tree: now measured above; the UpdatePath reaches a
+  few kilobytes but still does not dominate `group_info`.
 - Replacing the per-Commit provider snapshot fork: removes the O(S) floor from
   every Commit.
+
+## Blanked-tree measurement
+
+The scale bench builds a sparse tree by removing the even-indexed members above
+leaf 0, then measures a further Remove and reports the TLS Commit bytes
+separately from the `group_info` bytes. Run with:
+
+```text
+DMLS_SCALE_N=96 cargo bench -p cygnus-dmls --bench scale
+```
+
+|                        | n=96, 49 survivors | n=112, 57 survivors |
+| ---------------------- | ------------------ | ------------------- |
+| blanking Commit        | 4.6 ms             | 4.7 ms              |
+| Remove on blanked tree | 2.9 ms             | 3.1 ms              |
+| event JSON             | 23,566 bytes       | 27,148 bytes        |
+| MLS Commit/UpdatePath  | 4,532 bytes        | 5,188 bytes         |
+| `group_info`           | 12,792 bytes       | 14,822 bytes        |
+
+Blanking half the leaves raises the UpdatePath to a few kilobytes in this
+pattern. It is an observation, not a bound on the worst possible resolution.
+`group_info` is still about three times larger, and the total event is smaller
+than a full-tree Commit because half the members are gone. The ranking of terms
+does not change: the embedded tree remains the dominant cost, so removing it is
+still the lever.
+
+The times are not a like-for-like comparison with the full-tree rows above,
+because the blanked group has fewer live members; the size split is the
+measurement that matters here.
+
+A repeat at `n=96` measured 6.7 ms to create the blanked tree and 3.1 ms for the
+further Remove, with the same event, Commit, and `group_info` sizes. Treat the
+timings as run-dependent observations.

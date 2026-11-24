@@ -227,6 +227,32 @@ Consequences:
 - No `m.dmls.commit` with `mls_epoch: 0` exists, so there is no ingest path that
   initialises a group from an unauthenticated epoch-0 event.
 
+### 2.2 Ratchet-tree transport and Commit size
+
+Every `m.dmls.commit` and `m.dmls.merge` includes a signed `group_info`. The
+engine creates it with `export_group_info(..., true)`, which includes the
+ratchet-tree extension; `CommitContent` requires `group_info` to be non-empty.
+That is why the canonical-JSON content grows with group size and reaches
+`MAX_CONTENT_BYTES` (60,000 bytes). The tree-in-Welcome setting
+(`use_ratchet_tree_extension(true)`) is separate: including the tree in a
+Welcome is the standard MLS way to let a new member initialize its tree.
+
+TreeKEM Commits update members' existing trees incrementally using the
+`UpdatePath`; standard MLS does not require the full tree in every Commit. The
+ratchet-tree extension in `GroupInfo` is optional, and a group can instead
+obtain the tree through an authenticated out-of-band source
+([RFC 9420 §12.4.3.3](https://datatracker.ietf.org/doc/html/rfc9420#section-12.4.3.3)).
+Without the tree sidecar, the DMLS Commit event would be smaller (typically
+`O(log n)` UpdatePath data for a balanced tree), though the content size cap
+would still apply to the remaining event fields.
+
+**Open design question:** external commits and rejoin currently use the
+`group_info` from a held Commit as their tree source. If future Commits omit the
+tree extension, Hydrogen needs an authenticated way to obtain and verify the
+target epoch's ratchet tree before `dmlsExternalCommit` can join from it. See
+the [Commit cost analysis](2026-11-24-dmls-commit-cost.md) for measured sizes,
+derived bounds, and tree-source options.
+
 ### Error codes (thrown, `code: detail`)
 
 `bad_argument`, `bad_state` (blob unparsable), `stale_state` (import older than

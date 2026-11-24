@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use cygnus_core::DeviceCertificate;
-use cygnus_dmls::content::ExtremityRef;
+use cygnus_dmls::content::{CommitContent, ExtremityRef};
 use cygnus_dmls::device_root::{DeviceRoot, DeviceRootRegistry};
 use cygnus_dmls::engine::{self, CommitOp, Signer};
 use cygnus_dmls::merge::ExtremityId;
@@ -370,6 +370,60 @@ fn phase_concurrent_merge(n: usize, m: usize, packages: &mut Vec<Package>) {
     }
 }
 
+fn phase_blanked_tree(n: usize, packages: &mut Vec<Package>) {
+    let Setup {
+        alice,
+        mut entry,
+        mut commit_id,
+        mut epoch,
+        ..
+    } = setup(n, 1, packages);
+
+    // Keep leaf 0 and odd-indexed leaves, removing the even-indexed leaves
+    // above 0. This leaves a sparse, heavily blanked tree for the next path.
+    let blank_targets: Vec<MemberKey> = (2..n).step_by(2).map(member_for).collect();
+    let blanking = Instant::now();
+    let out = engine::commit(
+        &mut entry,
+        &alice,
+        &tip_ref(epoch, commit_id),
+        &CommitOp::Merge {
+            removes: blank_targets,
+            adds: Vec::new(),
+        },
+    )
+    .unwrap();
+    let blanking_elapsed = blanking.elapsed();
+    commit_id = out.commit_id;
+    epoch = out.summary.mls_epoch;
+    println!(
+        "  blank tree setup: {} | survivors {} of {n}",
+        millis(blanking_elapsed),
+        out.summary.members.len(),
+    );
+
+    // Removing leaf 1 exercises an UpdatePath on the sparse tree. Report both
+    // the event JSON and the binary MLS Commit that contains its UpdatePath.
+    let measured = Instant::now();
+    let out = engine::commit(
+        &mut entry,
+        &alice,
+        &tip_ref(epoch, commit_id),
+        &CommitOp::Remove(member_for(1)),
+    )
+    .unwrap();
+    let elapsed = measured.elapsed();
+    let content =
+        CommitContent::parse(cygnus_dmls::wire::COMMIT_EVENT, &out.content, &GROUP_ID).unwrap();
+    println!(
+        "  Remove on blanked tree: {} | event JSON {} bytes | MLS Commit/UpdatePath {} bytes | group_info {} bytes",
+        millis(elapsed),
+        out.content.to_string().len(),
+        content.commit.len(),
+        content.group_info.len(),
+    );
+}
+
 fn main() {
     #[cfg(feature = "logging")]
     cygnus_log::init();
@@ -384,4 +438,5 @@ fn main() {
     phase_batched_remove(n, k, m, &mut packages);
     phase_sequential_remove(n, k, m, &mut packages);
     phase_concurrent_merge(n, m, &mut packages);
+    phase_blanked_tree(n, &mut packages);
 }
