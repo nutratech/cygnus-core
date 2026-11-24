@@ -2014,16 +2014,16 @@ mod tests {
         (alice, bob, a, b, tip)
     }
 
+    /// Contract: the engine has no admin, power-level, or moderator notion. The
+    /// only Remove checks are that the signer holds a leaf, the target is a
+    /// current member, and the target is not the signer (`leaves_of` and
+    /// `verify_own_leaf`). Authorization belongs to the Matrix integration (see
+    /// `docs/2026-11-23-dmls-membership-policy.md`), so a policy check must not
+    /// be added here silently.
     #[test]
-    fn ordinary_member_can_remove_another_member() {
+    fn non_creator_member_can_commit_a_remove() {
         let (alice, bob, mut a, mut b, tip) = three_member_group();
-        let carol = MemberKey {
-            principal: CAROL.to_owned(),
-            device_id: "CAROL1".to_owned(),
-        };
-        // Bob was added as an ordinary group member. MLS has no Matrix
-        // power-level role, so being a non-moderator does not prevent his
-        // Remove Commit.
+        let carol = carol_key();
         let out = commit(&mut b, &bob, &tip, &CommitOp::Remove(carol.clone())).unwrap();
         assert!(out.welcome.is_none());
         assert_eq!(out.summary.mls_epoch, 3);
@@ -2043,62 +2043,6 @@ mod tests {
         assert!(summary.members.contains(&alice.member_key()));
         assert!(summary.members.contains(&bob.member_key()));
         assert!(!summary.members.contains(&carol));
-    }
-
-    /// Contract: the engine has no admin/power-level notion. Any member, not
-    /// just the group creator, can commit a Remove of another member, and
-    /// peers apply it. Authorization belongs to the Matrix integration (see
-    /// `docs/2026-11-23-dmls-membership-policy.md`); a policy check must not be
-    /// added here silently.
-    #[test]
-    fn non_creator_member_can_commit_a_remove() {
-        let (alice, bob, mut a, mut b, tip) = three_member_group();
-        let carol = MemberKey {
-            principal: CAROL.to_owned(),
-            device_id: "CAROL1".to_owned(),
-        };
-        let out = commit(&mut b, &bob, &tip, &CommitOp::Remove(carol.clone())).unwrap();
-        assert!(!out.summary.members.contains(&carol));
-
-        let ctx = ApplyCtx {
-            sender: bob.member_key(),
-            ancestors: BTreeSet::from(["$second".to_owned()]),
-        };
-        let ApplyOutcome::Applied(summary) =
-            apply_commit(&mut a, wire::COMMIT_EVENT, &out.content, &ctx).unwrap()
-        else {
-            panic!("alice must apply the remove");
-        };
-        assert_eq!(summary, out.summary);
-        assert!(summary.members.contains(&alice.member_key()));
-    }
-
-    /// DMLS has no moderator or power-level concept, and the Remove path is
-    /// deliberately not gated on one: the only checks are that the signer holds
-    /// a leaf, the target is a member, and the target is not the signer. This
-    /// test pins that contract so a Matrix-style role check cannot be added to
-    /// the crypto layer without changing this test first.
-    #[test]
-    fn ordinary_member_can_remove_another_member() {
-        let (alice, bob, mut a, mut b, tip) = three_member_group();
-        let carol = carol_key();
-        let out = commit(&mut b, &bob, &tip, &CommitOp::Remove(carol.clone())).unwrap();
-        assert_eq!(out.summary.mls_epoch, 3);
-        assert!(!out.summary.members.contains(&carol));
-        assert_eq!(out.summary.members.len(), 2);
-        assert!(out.summary.members.contains(&bob.member_key()));
-
-        let ctx = ApplyCtx {
-            sender: bob.member_key(),
-            ancestors: BTreeSet::from(["$second".to_owned()]),
-        };
-        let ApplyOutcome::Applied(summary) =
-            apply_commit(&mut a, wire::COMMIT_EVENT, &out.content, &ctx).unwrap()
-        else {
-            panic!("alice must apply the remove bob issued");
-        };
-        assert_eq!(summary, out.summary);
-        assert!(summary.members.contains(&alice.member_key()));
     }
 
     #[test]

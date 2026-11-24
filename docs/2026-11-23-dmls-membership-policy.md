@@ -20,9 +20,10 @@ cannot make the existing group ciphertext secret from Bob.
 The DMLS API accepts a `remove` operation (`api.rs`, decoded to
 `CommitOp::Remove`) and the engine builds the commit with
 `group.remove_members(...)` (`engine.rs`). Its only checks are that the signer
-holds its own leaf, the target is in the group, and the target is not the signer.
-**There is no admin, power-level, or moderator check in `cygnus-dmls`.** Any
-member can commit a Remove of any other member, and peers apply it. The test
+holds its own leaf (`verify_own_leaf`), the target is in the group, and the
+target is not the signer (`leaves_of` rejects `self_remove`). **There is no
+admin, power-level, or moderator check in `cygnus-dmls`.** Any member can commit
+a Remove of any other member, and peers apply it. The test
 `non_creator_member_can_commit_a_remove` pins this so a policy check cannot be
 added to the engine silently.
 
