@@ -17,60 +17,59 @@ cannot make the existing group ciphertext secret from Bob.
 
 ## What this repository does today
 
-The DMLS API accepts a `remove` operation and creates/applies MLS commits, but
-the wasm API is not a Matrix room power-level or moderator authorization system.
-`dmlsApplyCommit` documents sender authorization as Hydrogen's responsibility.
-DMLS merge planning reconciles branch membership changes; it does not decide
-whether a room member was entitled to request a removal. Therefore clients and
-servers must not treat a locally generated Remove as authorized for publication
-merely because MLS accepted the commit.
+The DMLS API accepts a `remove` operation (`api.rs`, decoded to
+`CommitOp::Remove`) and the engine builds the commit with
+`group.remove_members(...)` (`engine.rs`). Its only checks are that the signer
+holds its own leaf, the target is in the group, and the target is not the signer.
+**There is no admin, power-level, or moderator check in `cygnus-dmls`.** Any
+member can commit a Remove of any other member, and peers apply it. The test
+`non_creator_member_can_commit_a_remove` pins this so a policy check cannot be
+added to the engine silently.
 
-The MLS protocol itself does not provide Matrix roles. The room integration must
-define and enforce who may publish a removal Commit. If it applies the room's
-existing power-level rules unchanged, the reported scenario remains possible.
+DMLS merge planning reconciles branch membership changes; it does not decide
+whether a member was entitled to request a removal. `dmlsApplyCommit` documents
+sender authorization as Hydrogen's responsibility. Therefore the question of who
+may remove whom is decided entirely by the Matrix integration, not by MLS or
+cygnus.
+
+If the integration applies the room's existing power-level rules unchanged to
+`m.dmls.commit` events, the reported scenario (a non-admin who knows a member is
+compromised cannot remove them) remains possible. If it authorizes a commit as
+"sent by a member of the branch being extended", the scenario is solved.
 
 ## Recommended policy
 
-Keep ordinary room membership changes under the room's normal authorization
-rules. Add a separate, explicit **security response** policy for suspected
-device or account compromise. A practical policy is:
+Authorize a DMLS Commit when its sender is a current member of its base branch,
+regardless of Matrix power level. Any member may therefore commit a Remove of
+another member. This gives the group immediate cryptographic control over its
+membership and avoids letting room moderators veto a security response. Room
+policy may still govern ordinary Matrix membership events; those events do not
+grant a member a veto over MLS key rotation.
 
-1. Any current member can submit a signed, auditable removal request that names
-   the compromised member/device and gives a reason category. A request alone
-   does not change the MLS group.
-2. Apply a removal when the room's designated security authority approves it, or
-   when a configured quorum of independent current members approves it. Define
-   the authority/quorum in room policy and make the decision visible in room
-   history.
-3. On acceptance, publish a normal MLS Commit that removes the target, and
-   require subsequent sends to use the new epoch. Do not add a hidden
-   sender-side key exclusion to the existing group.
-4. For urgent response when the room policy cannot be changed quickly, stop
-   sending sensitive content in that room and use a separately provisioned
-   secure room/group with an explicit member list. Treat it as a distinct
-   conversation; this repository does not currently define transparent same-room
-   subgroup semantics.
-
-The exact quorum, emergency authority, and appeal/rejoin behavior are product
-and room-policy decisions. The crypto layer should consume an authorized
-decision, not invent these rules.
+For urgent response when a client cannot use this rule, stop sending sensitive
+content in the affected group and use a separately provisioned secure room/group
+with an explicit member list. Treat it as a distinct conversation; this
+repository does not define transparent same-room subgroup semantics. Approval by
+an authority or quorum is a possible alternative integration policy, but it
+reinstates the veto this design is intended to avoid.
 
 ## Consequences
 
-- A removal request and its approval should be auditable, including the target
-  device identity and the resulting Commit.
+- A removal Commit should be auditable, including the target device identity and
+  its sender.
 - A removed member cannot decrypt messages from the resulting epoch, but this
   does not retract content or keys they already obtained.
-- A quorum policy trades speed against protection from malicious removals;
-  emergency policy should be explicit rather than an undocumented exception.
+- Allowing any member to remove another also allows malicious or mistaken
+  removals. The resulting Commit is visible, and the removed member may need to
+  rejoin under the room's normal membership and key-package rules.
 - A separate group avoids sharing future keys with the excluded member, but
   clients must present it as a separate conversation unless a future protocol
   specifies how multiple MLS groups map to one Matrix room.
 
 ## Implementation boundary
 
-Keep MLS validation and merge behavior in DMLS. Enforce room policy before a
-removal Commit is accepted into room state or published. The current wasm API
-does not need a new cryptographic “exclude member” operation; a future client or
-server integration can add request/approval events and policy checks around the
-existing Remove Commit path.
+Keep MLS validation and merge behavior in DMLS. In the Matrix integration,
+authorize DMLS Commit events based on sender membership in the named base
+branch, independently of Matrix power levels. The current wasm API needs no new
+cryptographic “exclude member” operation; a future Hydrogen integration must
+implement and test this event authorization rule.
