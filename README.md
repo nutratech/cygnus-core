@@ -1,8 +1,19 @@
 # cygnus-core
 
-I/O-free core for [MSC00FC](../proposals/proposals/00FC-self-certifying-identities.md)
-(room version "Cygnus"): self-certifying server and user principals built from
+I/O-free core for
+[MSC00FC](../proposals/proposals/00FC-self-certifying-identities.md) (room
+version "Cygnus"): self-certifying server and user principals built from
 pre-rotated Ed25519 link chains.
+
+MSC00FC subsumes or absorbs these proposals:
+
+- [MSC4342: Limiting the number of devices per user ID](https://github.com/matrix-org/matrix-spec-proposals/pull/4342)
+- [MSC4256: RFC 9420 MLS mode Matrix](https://github.com/matrix-org/matrix-spec-proposals/pull/4256)
+
+Related prior proposals:
+
+- [MSC2787: Portable Identities](https://github.com/matrix-org/matrix-spec-proposals/pull/2787)
+- [MSC1228: Removing MXIDs from events](https://github.com/matrix-org/matrix-spec-proposals/pull/1228)
 
 Layering (see the spec sections in parentheses):
 
@@ -18,16 +29,16 @@ Layering (see the spec sections in parentheses):
 | `seal`      | done   | server-seal cutover predicates and `authorize_seal` (§7)                                                  |
 
 Conformance: Appendix A link vectors and Appendix C hashes/event IDs are
-exercised by the Rust tests. Appendix B/C and DMLS reference models and
-fixtures are vendored under `tests/vectors/` and `tools/reference_models/`;
+exercised by the Rust tests. Appendix B/C and DMLS reference models and fixtures
+are vendored under `tests/vectors/` and `tools/reference_models/`;
 `tools/reference_models/check.py` runs the upstream oracles. P1–P5 auth,
-including the relay and retired-key scenarios, is covered. All 53 PDU checks
-are covered (see [`docs/conformance.md`](docs/conformance.md)). See
-[`docs/client-integration.md`](docs/client-integration.md) for the split
-between core APIs, existing `cygnus-wasm` exports, and remaining SDK
-integration work. The wasm crate exposes verification and client-side signing
-steps (identity bootstrap response checks, device certificates, event signing,
-and user-chain rotation). It takes seeds from the caller and never generates
-or stores keys; UniFFI bindings and a prototype CLI are planned.
+including the relay and retired-key scenarios, is covered. All 53 PDU checks are
+covered (see [`docs/conformance.md`](docs/conformance.md)). See
+[`docs/client-integration.md`](docs/client-integration.md) for the split between
+core APIs, existing `cygnus-wasm` exports, and remaining SDK integration work.
+The wasm crate exposes verification and client-side signing steps (identity
+bootstrap response checks, device certificates, event signing, and user-chain
+rotation). It takes seeds from the caller and never generates or stores keys;
+UniFFI bindings and a prototype CLI are planned.
 
 Setup: `pre-commit install` and `git config --local include.path ../.gitconfig`.
