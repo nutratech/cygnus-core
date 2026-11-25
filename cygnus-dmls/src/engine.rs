@@ -1314,6 +1314,20 @@ pub fn apply_external_commit(
         summarize(group, group_id, new_id).map_err(|e| RegistryError::Mls(e.to_string()))
     });
 
+    finish_apply(entry, result, group_id, new_id, |meta, branch| {
+        meta.after_external_commit(branch.group(), &group_id, new_epoch, &ctx.sender)
+    })
+}
+
+/// Turn a registry apply result into an [`ApplyOutcome`], folding the applied
+/// Commit into the new branch's metadata with `update_meta` on success.
+fn finish_apply(
+    entry: &mut GroupEntry,
+    result: Result<GroupSummary, RegistryError>,
+    group_id: [u8; 32],
+    new_id: [u8; 32],
+    update_meta: impl FnOnce(&mut BranchMeta, &HeldBranch) -> Result<(), MergeError>,
+) -> Result<ApplyOutcome, EngineError> {
     Ok(match result {
         Ok(summary) => {
             let encoded = {
@@ -1322,8 +1336,7 @@ pub fn apply_external_commit(
                     .ok_or(EngineError::BadArgument("state"))?;
                 let mut meta = BranchMeta::decode(branch.meta())
                     .map_err(|e| EngineError::Mls(e.to_string()))?;
-                meta.after_external_commit(branch.group(), &group_id, new_epoch, &ctx.sender)
-                    .map_err(|e| EngineError::Mls(e.to_string()))?;
+                update_meta(&mut meta, branch).map_err(|e| EngineError::Mls(e.to_string()))?;
                 meta.encode()
             };
             entry
@@ -1479,43 +1492,17 @@ fn apply_event(
         Ok(summary)
     });
 
-    Ok(match result {
-        Ok(summary) => {
-            let encoded = {
-                let branch = entry
-                    .branch(&new_id)
-                    .ok_or(EngineError::BadArgument("state"))?;
-                let mut meta = BranchMeta::decode(branch.meta())
-                    .map_err(|e| EngineError::Mls(e.to_string()))?;
-                meta.after_remote_commit(&crate::branch_meta::RemoteCommit {
-                    group: branch.group(),
-                    group_id: &group_id,
-                    epoch: target_epoch,
-                    sender: &sender,
-                    adds: &adds,
-                    updates: &updates,
-                    removes: &removes,
-                    update_path: update_path.as_ref(),
-                })
-                .map_err(|e| EngineError::Mls(e.to_string()))?;
-                meta.encode()
-            };
-            entry
-                .branch_mut(&new_id)
-                .ok_or(EngineError::BadArgument("state"))?
-                .set_meta(encoded);
-            ApplyOutcome::Applied(summary)
-        }
-        Err(RegistryError::AlreadyHeld) => {
-            let held = entry
-                .branch(&new_id)
-                .ok_or(EngineError::BadArgument("state"))?;
-            ApplyOutcome::Applied(summarize(held.group(), group_id, new_id)?)
-        }
-        Err(RegistryError::MissingBase) => ApplyOutcome::Deferred("missing_base_state"),
-        Err(RegistryError::MissingBranch) => ApplyOutcome::Deferred("missing_branch"),
-        Err(RegistryError::ExtremityCap(_)) => ApplyOutcome::Deferred("extremity_cap"),
-        Err(error) => ApplyOutcome::Rejected(error.code()),
+    finish_apply(entry, result, group_id, new_id, |meta, branch| {
+        meta.after_remote_commit(&crate::branch_meta::RemoteCommit {
+            group: branch.group(),
+            group_id: &group_id,
+            epoch: target_epoch,
+            sender: &sender,
+            adds: &adds,
+            updates: &updates,
+            removes: &removes,
+            update_path: update_path.as_ref(),
+        })
     })
 }
 
