@@ -419,6 +419,54 @@ fn combined_entry_point_rejects_a_seal_under_a_mismatched_event_id() {
     );
 }
 
+/// A seal must cite the subject epoch, sender epoch and joined membership that
+/// its Cygnus checks read, even when the caller's selected state contains them.
+#[test]
+fn seal_must_cite_the_state_its_checks_read() {
+    let state_event = |id: &str, event_type: &str, state_key: &str| {
+        json!({
+            "event_id": id,
+            "type": event_type,
+            "state_key": state_key,
+            "sender": state_key,
+            "room_id": "!room",
+            "depth": 1,
+            "origin_server_ts": 1,
+            "prev_events": [],
+            "auth_events": [],
+            "content": {}
+        })
+    };
+    let state = RoomAuthState::from_state_events([
+        (
+            "$server-epoch".to_owned(),
+            state_event("$server-epoch", "m.room.server_epoch", "~server"),
+        ),
+        (
+            "$user-epoch".to_owned(),
+            state_event("$user-epoch", "m.room.user_epoch", CREATOR),
+        ),
+        (
+            "$member".to_owned(),
+            state_event("$member", "m.room.member", CREATOR),
+        ),
+    ])
+    .unwrap();
+    let seal = json!({
+        "type": "m.room.server_seal",
+        "sender": CREATOR,
+        "state_key": "~server",
+        "content": {"sealed_height": 1},
+        "auth_events": []
+    });
+    let error = validate_auth_event_citations(&seal, &state, &EventMap::new()).unwrap_err();
+    assert!(
+        matches!(error, RezzyError::Auth(_)),
+        "uncited state must fail: {error}"
+    );
+    assert!(error.to_string().contains("must cite"), "{error}");
+}
+
 /// A cited event must be stored under its own ID; otherwise a citation of
 /// one event could be checked against another with the same state key.
 #[test]

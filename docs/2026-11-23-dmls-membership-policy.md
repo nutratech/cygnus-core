@@ -40,8 +40,11 @@ compromised cannot remove them) remains possible. If it authorizes a commit as
 
 ## Recommended policy
 
-Authorize a DMLS Commit when its sender is a current member of its base branch,
-regardless of Matrix power level. Any member may therefore commit a Remove of
+Authorize every membership-changing Commit event, including both
+`m.dmls.commit` and `m.dmls.merge`, when its sender is a current member of its
+base branch, regardless of Matrix power level. Preserve Matrix event-ID and
+signature validation and ordinary room-membership checks; override only the
+power-level decision. Any eligible member may therefore commit a Remove of
 another member. This gives the group immediate cryptographic control over its
 membership and avoids letting room moderators veto a security response. Room
 policy may still govern ordinary Matrix membership events; those events do not
@@ -70,7 +73,8 @@ reinstates the veto this design is intended to avoid.
 ## Implementation boundary
 
 Keep MLS validation and merge behavior in DMLS. In the Matrix integration,
-authorize DMLS Commit events based on sender membership in the named base
-branch, independently of Matrix power levels. The current wasm API needs no new
+authorize DMLS Commit and Merge events based on sender membership in the named
+base branch, independently of Matrix power levels, while retaining the checks
+above. The current wasm API needs no new
 cryptographic “exclude member” operation; a future Hydrogen integration must
 implement and test this event authorization rule.

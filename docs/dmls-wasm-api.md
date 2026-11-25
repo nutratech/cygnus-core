@@ -131,13 +131,15 @@ Notes:
   ancestry check (§9.2 step 4) and the sender's auth are Hydrogen's; wasm checks
   that every `base`/`resolves` event id is in `ancestors`. `roomId` may be
   present and is ignored: a reboot group's id is not room-derived.
-- `registryJson` is **required** when `eventType` is `m.dmls.merge` and ignored
-  otherwise. This is the same per-call registry used by `dmlsPlanMerge`; the
-  merge apply path is exactly the plan-verifying one (`apply_merge` natively).
-  Omitting it for a merge is `bad_argument` (`registry_required`), never an
-  unchecked apply. Plain commits and external commits do not need it.
-- `dmlsApplyCommit` routes by `eventType`: `m.dmls.commit` uses the plain apply
-  path, `m.dmls.merge` uses the plan-verifying path with `registryJson`, and
+- `registryJson` is **required** when `eventType` is `m.dmls.merge`. For
+  `m.dmls.commit`, supply the same per-call certificate registry used by
+  `dmlsPlanMerge`; received Adds are rejected without it, and supplied context
+  certifies every installed leaf. Omitting it for a merge is `bad_argument`
+  (`registry_required`), never an unchecked apply. External commits do not need
+  it.
+- `dmlsApplyCommit` routes by `eventType`: `m.dmls.commit` uses the
+  certificate-checked path when `registryJson` is supplied, `m.dmls.merge` uses
+  the plan-verifying path with `registryJson`, and
   `m.dmls.external_commit` uses the external-commit apply path (no
   `registryJson`). The external-commit path checks the target is an ancestor,
   the sender is the joiner, the resulting epoch is `target + 1`, the Commit
@@ -414,7 +416,7 @@ Rules:
 
 1. **Bounds.** The 262,144-byte cap binds first; additionally each of
    `masterKeys`, `roots`, `certificates` and `revoked` is at most 4,096 entries.
-   Duplicate principals, duplicated `(principal, userEpochHeight, generation)`
+   Duplicate `masterKeys` principals, duplicated `(principal, userEpochHeight, generation)`
    roots, and duplicated device keys are `bad_argument` rather than
    last-one-wins.
 2. **`masterKeys`.** One 32-byte key per user principal, sorted by principal.

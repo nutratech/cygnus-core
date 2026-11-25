@@ -116,6 +116,8 @@ impl BranchMeta {
                     }
                     let mut leaf = leaf;
                     leaf.source = LeafSource::KeyPackage;
+                    // A rejoining device is no longer removed on this branch.
+                    self.removed.remove(&member_id);
                     self.members.insert(
                         member_id,
                         LeafRecord::new(leaf)
@@ -192,6 +194,7 @@ impl BranchMeta {
             }
             leaf.generation = epoch;
             leaf.source = LeafSource::Commit;
+            self.removed.remove(&id);
             self.members.insert(
                 id,
                 LeafRecord::new(leaf)
@@ -232,6 +235,7 @@ impl BranchMeta {
             .map(|index| index.usize());
         let (member_id, mut reduced) = reduced_leaf(&identity, leaf, group_id);
         reduced.source = LeafSource::KeyPackage;
+        self.removed.remove(&member_id);
         self.members.insert(
             member_id,
             LeafRecord::new(reduced)
@@ -364,7 +368,7 @@ fn leaf_from_member(
     ))
 }
 
-fn reduced_leaf(
+pub(crate) fn reduced_leaf(
     identity: &MemberKey,
     leaf: &LeafNode,
     group_id: &[u8; 32],

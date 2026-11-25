@@ -635,7 +635,9 @@ fn apply_ctx(ctx_json: &str) -> ApiResult<ApplyCtx> {
 }
 
 /// `dmlsApplyCommit`: routes by `event_type`; `registry_json` is required for
-/// `m.dmls.merge` only.
+/// `m.dmls.merge`. For `m.dmls.commit` it is optional for commits without Adds;
+/// a commit containing an Add is rejected unless the registry certifies its
+/// installed leaves.
 ///
 /// # Errors
 ///
@@ -655,7 +657,13 @@ pub fn apply_commit(
     };
     let ctx = apply_ctx(ctx_json)?;
     let result = match event_type {
-        wire::COMMIT_EVENT => engine::apply_commit(entry, event_type, &content, &ctx),
+        wire::COMMIT_EVENT => match registry_json {
+            Some(json) => {
+                let roots = registry_from(json)?;
+                engine::apply_commit_certified(entry, event_type, &content, &ctx, &roots)
+            }
+            None => engine::apply_commit(entry, event_type, &content, &ctx),
+        },
         wire::MERGE_EVENT => {
             let json = registry_json.ok_or_else(|| bad("registry_required"))?;
             let roots = registry_from(json)?;

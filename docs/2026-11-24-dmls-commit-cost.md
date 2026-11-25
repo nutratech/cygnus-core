@@ -11,17 +11,21 @@ the optimized bench profile. Bounds marked "derived" are read from the code.
 
 ## What a Commit carries
 
-`CommitContent` (`cygnus-dmls/src/content.rs:376-397`) has four size-bearing
-fields:
+`CommitContent` (`cygnus-dmls/src/content.rs:376-397`) has five size-bearing
+fields. The engine's own Commits carry no standalone `proposals`, so the table
+scopes them out; any that are present count against the same 60,000-byte cap.
 
 | Field        | Contents                                 | Bytes                                     |
 | ------------ | ---------------------------------------- | ----------------------------------------- |
 | `commit`     | TLS-serialized MLS Commit and UpdatePath | O(log n), O(n) on a heavily blanked tree  |
 | `group_info` | `GroupInfo` **with the ratchet tree**    | O(n)                                      |
+| `proposals`  | standalone proposals (none from engine)  | sum of their lengths                      |
 | `plan`       | merge-plan audit record                  | O(adds + removes + required self-updates) |
 | `resolves`   | one reference per superseded extremity   | O(f)                                      |
 
-`group_info` dominates: about 500 bytes per member after base64.
+`group_info` dominates. In the blanked-tree measurement it is 12,792 bytes for 49
+surviving members, about 350 bytes per member after base64. The whole event is
+larger per member (56,165 bytes at n=96, about 585 per member).
 
 ## Why a Commit is O(n): framing, not TreeKEM
 
@@ -87,7 +91,7 @@ size.
 | Operation             | Time                                            | Space                 |
 | --------------------- | ----------------------------------------------- | --------------------- |
 | One Remove            | O(S + n·k + path); `k=1` gives O(S + n)         | one new branch, O(S)  |
-| k separate Removes    | O(k·n) overall, k epochs                        | O(min(history, 16)·S) |
+| k separate Removes    | O(k·(S + n)) overall, k epochs                  | O(min(history, 16)·S) |
 | k batched Removes     | O(n·k) in `leaves_of`, one epoch                | one new branch, O(S)  |
 | m concurrent Removers | O(m·n) build, then O(f·n + f²·r·log n) planning | O(f·S), f ≤ 8         |
 | `fork()`              | O(S)                                            | O(S)                  |
@@ -110,27 +114,30 @@ Retention is bounded by `MAX_RETAINED_STATES = 16` and
 
 ## Network
 
-Per member, per group, since Matrix delivers each event to every recipient:
+The crate can establish serialized bytes per Commit. Actual delivery and
+downloads depend on the Matrix integration and federation policy. If an
+integration delivers each Commit once to each of n group members, the following
+conditional aggregate applies:
 
-| Operation                       | Per member                    | Group total       |
-| ------------------------------- | ----------------------------- | ----------------- |
-| One Remove                      | O(n), one Commit              | O(n²)             |
-| k separate Removes              | O(k·n)                        | O(k·n²)           |
-| k batched Removes               | O(n)                          | O(n²)             |
-| m concurrent Removes plus merge | O((m+1)·n)                    | O((m+1)·n²)       |
-| Add k                           | O(n) Commit plus O(n) Welcome | O(n²) plus O(k·n) |
+| Operation                       | Per member                                                           | Group total       |
+| ------------------------------- | -------------------------------------------------------------------- | ----------------- |
+| One Remove                      | O(n), one Commit                                                     | O(n²)             |
+| k separate Removes              | O(k·n)                                                               | O(k·n²)           |
+| k batched Removes               | O(n)                                                                 | O(n²)             |
+| m concurrent Removes plus merge | O((m+1)·n)                                                           | O((m+1)·n²)       |
+| Add k                           | O(n) Commit fan-out; the k added recipients also get an O(n) Welcome | O(n²) plus O(k·n) |
 
-At n=112 the measured Commit is 57,473 bytes, so one Commit is roughly 6.4 MB of
-aggregate egress across the group. That figure is arithmetic from the measured
-event size, not a measured fan-out.
+At n=112 the measured Commit is 57,473 bytes. Delivering that content once to
+each of n members would total roughly 6.4 MB; this is arithmetic from the
+measured event size, not a measured Matrix fan-out.
 
 ## Welcome delivery
 
 `dmlsCommit` returns one `welcome` blob plus a `recipients` list
 (`cygnus-dmls/src/api.rs:405-419`). `dmlsWelcomeContent` builds one content per
 recipient, embedding the same Welcome bytes and substituting that recipient's
-`key_package_id` (`cygnus-dmls/src/api.rs:449-465`). The API comment says "the
-one `welcome` for every recipient" (`cygnus-dmls/src/api.rs:745`).
+`key_package_id` (`cygnus-dmls/src/api.rs:449-465`). Each added recipient gets
+Welcome content; existing group members receive the Commit, not a Welcome.
 
 So OpenMLS produces one Welcome for the batch, and Cygnus sends that same O(n)
 message to each of the k recipients: O(k·n) total, O(n) per recipient, and O(n²)

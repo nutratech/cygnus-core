@@ -217,6 +217,52 @@ pub fn validate_auth_event_citations(
             )));
         }
     }
+    if event.get("type").and_then(Value::as_str) == Some("m.room.server_seal") {
+        require_seal_citations(event, state)?;
+    }
+    Ok(())
+}
+
+/// Require a seal to cite the state its Cygnus checks read: the subject
+/// server's epoch, the sender's user epoch, and the sender's membership.
+///
+/// [`validate_auth_event_citations`] only checks what a seal does cite, so
+/// without this a seal with `auth_events: []` would pass against a populated
+/// context that other implementations cannot rebuild from its dependencies.
+fn require_seal_citations(event: &Value, state: &RoomAuthState) -> Result<(), RezzyError> {
+    let field = |name: &str| {
+        event
+            .get(name)
+            .and_then(Value::as_str)
+            .ok_or_else(|| RezzyError::Parse(format!("seal {name} must be a string")))
+    };
+    let subject = field("state_key")?;
+    let sender = field("sender")?;
+    let cited: std::collections::BTreeSet<&str> = event
+        .get("auth_events")
+        .and_then(Value::as_array)
+        .ok_or_else(|| RezzyError::Parse("auth_events must be an array".to_owned()))?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for (event_type, state_key) in [
+        ("m.room.server_epoch", subject),
+        ("m.room.user_epoch", sender),
+        ("m.room.member", sender),
+    ] {
+        // A missing dependency already fails the Cygnus check below. Requiring
+        // a citation only when the state contains the event keeps that error
+        // path while closing the bypass for a populated context.
+        let Some(required) = state.state.get_event(event_type, state_key) else {
+            continue;
+        };
+        if !cited.contains(required.event_id.as_str()) {
+            return Err(RezzyError::Auth(format!(
+                "seal must cite its {event_type} for {state_key} ({})",
+                required.event_id
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -261,7 +307,8 @@ pub fn authorize_burn_with_citations(
 /// # Errors
 /// [`RezzyError::Parse`] when `auth_events` is malformed or repeats a
 /// citation, [`RezzyError::Auth`] when a citation is unavailable, is not a
-/// state event, or is not the selected state-before event, and
+/// state event, or is not the selected state-before event, or when the seal
+/// does not cite its subject epoch, sender epoch and sender membership, and
 /// [`RezzyError::Cygnus`] when the Cygnus authorization check fails.
 pub fn authorize_seal_with_citations(
     event: &Value,
@@ -270,6 +317,7 @@ pub fn authorize_seal_with_citations(
     events: &EventMap,
 ) -> Result<ServerSeal, RezzyError> {
     validate_auth_event_citations(event, state, events)?;
+    require_seal_citations(event, state)?;
     auth::authorize_seal(event, context).map_err(RezzyError::Cygnus)
 }
 
@@ -339,9 +387,12 @@ pub fn authorize_pdu(
                 .map(|epoch| Authorized::Epoch(Box::new(epoch)))
                 .map_err(cygnus)
         }
-        Some("m.room.server_seal") => auth::authorize_seal(event, context)
-            .map(Authorized::Seal)
-            .map_err(cygnus),
+        Some("m.room.server_seal") => {
+            require_seal_citations(event, state)?;
+            auth::authorize_seal(event, context)
+                .map(Authorized::Seal)
+                .map_err(cygnus)
+        }
         Some("m.room.create") => {
             check_base_auth(event, state, Some(events))?;
             auth::authorize_create(event, event_id)

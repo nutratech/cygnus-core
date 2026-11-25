@@ -1130,6 +1130,10 @@ pub enum ApplyOutcome {
 /// Apply a received `m.dmls.commit`: stateless checks first, then the
 /// registry's copy-then-swap apply.
 ///
+/// This path has no device-root registry, so it refuses a Commit that Adds a
+/// leaf (`uncertified:registry_required`) rather than installing an uncertified
+/// identity. Use [`apply_commit_certified`] to apply Adds.
+///
 /// # Errors
 ///
 /// [`EngineError::BadArgument`] for an event type this slice does not handle.
@@ -1144,6 +1148,31 @@ pub fn apply_commit(
         return Err(EngineError::BadArgument("event_type"));
     }
     apply_event(entry, event_type, content, ctx, None)
+}
+
+/// [`apply_commit`] that also certifies every leaf the Commit installs.
+///
+/// Each added leaf, Update-proposal leaf and `UpdatePath` leaf must have a
+/// signature key certified for its claimed `principal:device_id` by an active
+/// device root in `registry`; otherwise the Commit is `rejected` with
+/// `uncertified:leaf` before any state is installed. Plain [`apply_commit`]
+/// cannot certify an Add and rejects one with `uncertified:registry_required`,
+/// so a joined member cannot install a leaf that claims another user's device.
+///
+/// # Errors
+///
+/// As [`apply_commit`].
+pub fn apply_commit_certified(
+    entry: &mut GroupEntry,
+    event_type: &str,
+    content: &Value,
+    ctx: &ApplyCtx,
+    registry: &DeviceRootRegistry,
+) -> Result<ApplyOutcome, EngineError> {
+    if event_type != wire::COMMIT_EVENT {
+        return Err(EngineError::BadArgument("event_type"));
+    }
+    apply_event(entry, event_type, content, ctx, Some(registry))
 }
 
 /// Apply a received `m.dmls.merge`: everything [`apply_commit`] checks, plus a
@@ -1347,9 +1376,11 @@ fn apply_event(
     let base_id = parsed.base.id.commit_id;
     let new_id = parsed.commit_id();
     let resolves: BTreeSet<[u8; 32]> = parsed.resolves.iter().map(|r| r.id.commit_id).collect();
-    let expected_members: Option<BTreeSet<MemberId>> = match registry {
-        None => None,
-        Some(registry) => {
+    // Only a merge advertises a plan to reproduce. A plain Commit may still
+    // Add members, so deriving its expected membership from the base branch
+    // would reject a valid Add.
+    let expected_members: Option<BTreeSet<MemberId>> = match (event_type, registry) {
+        (wire::MERGE_EVENT, Some(registry)) => {
             let ids: Vec<[u8; 32]> = resolves.iter().copied().collect();
             let plan = match plan_merge(entry, &ids, registry)? {
                 PlanOutcome::Planned(plan) => plan,
@@ -1362,6 +1393,7 @@ fn apply_event(
             }
             Some(plan.members.keys().cloned().collect())
         }
+        _ => None,
     };
     let base_epoch = parsed.base.id.mls_epoch;
     let target_epoch = parsed.mls_epoch();
@@ -1407,6 +1439,25 @@ fn apply_event(
                 .map(|proposal| proposal.remove_proposal().removed().usize()),
         );
         update_path = staged.update_path_leaf_node().cloned();
+        if registry.is_none() && !adds.is_empty() {
+            return Err(RegistryError::Rejected("uncertified:registry_required"));
+        }
+        if let Some(registry) = registry {
+            let installed = adds
+                .iter()
+                .map(KeyPackage::leaf_node)
+                .chain(updates.iter())
+                .chain(update_path.as_ref());
+            for leaf in installed {
+                let certified = crate::branch_meta::identity_of_leaf(leaf).is_ok_and(|identity| {
+                    let (_, reduced) = crate::branch_meta::reduced_leaf(&identity, leaf, &group_id);
+                    registry.is_active(&reduced)
+                });
+                if !certified {
+                    return Err(RegistryError::Rejected("uncertified:leaf"));
+                }
+            }
+        }
         group
             .merge_staged_commit(provider, *staged)
             .map_err(|e| RegistryError::Mls(format!("{e:?}")))?;
@@ -1849,6 +1900,8 @@ mod tests {
 
         let base = ExtremityRef::new(ExtremityId::new(1, first.commit_id), "$first");
         let second = commit_add(&mut alice_entry, &alice, &base, &carol_kp).unwrap();
+        let registry =
+            device_registry(&[(ALICE, 1, "ALICE1"), (BOB, 2, "BOB1"), (CAROL, 3, "CAROL1")]);
         let ctx = |sender: &Signer, ancestors: &[&str]| ApplyCtx {
             sender: sender.member_key(),
             ancestors: ancestors.iter().map(|e| (*e).to_owned()).collect(),
@@ -1857,22 +1910,24 @@ mod tests {
 
         // Unknown ancestor: deferred, nothing changes.
         assert_eq!(
-            apply_commit(
+            apply_commit_certified(
                 &mut bob_entry,
                 wire::COMMIT_EVENT,
                 &second.content,
-                &ctx(&alice, &[])
+                &ctx(&alice, &[]),
+                &registry,
             )
             .unwrap(),
             ApplyOutcome::Deferred("unheld_ancestor")
         );
         // Wrong authenticated sender: rejected, nothing changes.
         assert_eq!(
-            apply_commit(
+            apply_commit_certified(
                 &mut bob_entry,
                 wire::COMMIT_EVENT,
                 &second.content,
-                &ctx(&bob, &["$first"])
+                &ctx(&bob, &["$first"]),
+                &registry,
             )
             .unwrap(),
             ApplyOutcome::Rejected("mismatch:sender")
@@ -1882,22 +1937,24 @@ mod tests {
         // A group that does not hold the base defers.
         let mut empty = GroupEntry::new(group_id);
         assert_eq!(
-            apply_commit(
+            apply_commit_certified(
                 &mut empty,
                 wire::COMMIT_EVENT,
                 &second.content,
-                &ctx(&alice, &["$first"])
+                &ctx(&alice, &["$first"]),
+                &registry,
             )
             .unwrap(),
             ApplyOutcome::Deferred("missing_base_state")
         );
 
         // The real apply installs epoch 2 with three members.
-        let ApplyOutcome::Applied(summary) = apply_commit(
+        let ApplyOutcome::Applied(summary) = apply_commit_certified(
             &mut bob_entry,
             wire::COMMIT_EVENT,
             &second.content,
             &ctx(&alice, &["$first"]),
+            &registry,
         )
         .unwrap() else {
             panic!("expected applied")
@@ -1914,16 +1971,75 @@ mod tests {
         // Re-applying is idempotent and does not bump seq.
         let after = bob_entry.export();
         assert!(matches!(
-            apply_commit(
+            apply_commit_certified(
                 &mut bob_entry,
                 wire::COMMIT_EVENT,
                 &second.content,
-                &ctx(&alice, &["$first"])
+                &ctx(&alice, &["$first"]),
+                &registry,
             )
             .unwrap(),
             ApplyOutcome::Applied(_)
         ));
         assert_eq!(bob_entry.export(), after);
+    }
+
+    #[test]
+    fn certified_apply_rejects_an_added_leaf_that_impersonates_another_device() {
+        let alice = signer(ALICE, "ALICE1", 1);
+        let bob = signer(BOB, "BOB1", 2);
+        let group_id = wire::group_id(ROOM);
+        let mut alice_entry = alice_entry(&alice, group_id);
+        let genesis = ExtremityRef::genesis(&group_id);
+        let (bob_kp, bob_secrets) = package_bytes(&bob);
+        let first = commit_add(&mut alice_entry, &alice, &genesis, &bob_kp).unwrap();
+        let (bob_branch, _) = join_welcome(
+            &bob,
+            &bob_secrets,
+            first.welcome.as_ref().unwrap(),
+            &group_id,
+            first.commit_id,
+        )
+        .unwrap();
+        let mut bob_entry = GroupEntry::new(group_id);
+        bob_entry.insert_root(first.commit_id, bob_branch).unwrap();
+
+        // Bob commits an Add whose KeyPackage uses a fresh key but claims
+        // Carol's certified device identity.
+        let fresh = signer(CAROL, "CAROL1", 9);
+        let provider = OpenMlsRustCrypto::default();
+        let forged = KeyPackage::builder()
+            .build(
+                CIPHERSUITE,
+                &provider,
+                &fresh.pair,
+                fresh.credential.clone(),
+            )
+            .unwrap()
+            .key_package()
+            .tls_serialize_detached()
+            .unwrap();
+        let base = ExtremityRef::new(ExtremityId::new(1, first.commit_id), "$first");
+        let add = commit_add(&mut bob_entry, &bob, &base, &forged).unwrap();
+        let registry =
+            device_registry(&[(ALICE, 1, "ALICE1"), (BOB, 2, "BOB1"), (CAROL, 3, "CAROL1")]);
+        let ctx = ApplyCtx {
+            sender: bob.member_key(),
+            ancestors: BTreeSet::from(["$first".to_owned()]),
+        };
+        let before = alice_entry.export();
+        assert_eq!(
+            apply_commit_certified(
+                &mut alice_entry,
+                wire::COMMIT_EVENT,
+                &add.content,
+                &ctx,
+                &registry,
+            )
+            .unwrap(),
+            ApplyOutcome::Rejected("uncertified:leaf")
+        );
+        assert_eq!(alice_entry.export(), before);
     }
 
     #[test]
@@ -1960,13 +2076,23 @@ mod tests {
         assert_ne!(add_carol.commit_id, add_dave.commit_id);
         assert_eq!(alice_entry.extremity_count(), 2);
 
+        let registry = device_registry(&[(ALICE, 1, "ALICE1"), (CAROL, 3, "CAROL1")]);
+        let dave_registry =
+            device_registry(&[(ALICE, 1, "ALICE1"), (dave_principal.as_str(), 4, "DAVE1")]);
         let ctx = ApplyCtx {
             sender: alice.member_key(),
             ancestors: ["$first".to_owned()].into_iter().collect(),
         };
-        for out in [&add_carol, &add_dave] {
+        for (out, roots) in [(&add_carol, &registry), (&add_dave, &dave_registry)] {
             assert!(matches!(
-                apply_commit(&mut bob_entry, wire::COMMIT_EVENT, &out.content, &ctx).unwrap(),
+                apply_commit_certified(
+                    &mut bob_entry,
+                    wire::COMMIT_EVENT,
+                    &out.content,
+                    &ctx,
+                    roots,
+                )
+                .unwrap(),
                 ApplyOutcome::Applied(_)
             ));
         }
@@ -2035,12 +2161,15 @@ mod tests {
         b.insert_root(first.commit_id, bob_branch).unwrap();
         let base1 = ExtremityRef::new(ExtremityId::new(1, first.commit_id), "$first");
         let second = commit_add(&mut a, &alice, &base1, &carol_kp).unwrap();
+        let registry =
+            device_registry(&[(ALICE, 1, "ALICE1"), (BOB, 2, "BOB1"), (CAROL, 3, "CAROL1")]);
         let ctx = ApplyCtx {
             sender: alice.member_key(),
             ancestors: BTreeSet::from(["$first".to_owned()]),
         };
         assert!(matches!(
-            apply_commit(&mut b, wire::COMMIT_EVENT, &second.content, &ctx).unwrap(),
+            apply_commit_certified(&mut b, wire::COMMIT_EVENT, &second.content, &ctx, &registry,)
+                .unwrap(),
             ApplyOutcome::Applied(_)
         ));
         let tip = ExtremityRef::new(ExtremityId::new(2, second.commit_id), "$second");
@@ -2237,7 +2366,8 @@ mod tests {
                 ancestors: BTreeSet::from(["$second".to_owned()]),
             };
             assert!(matches!(
-                apply_commit(&mut a, wire::COMMIT_EVENT, &s1.content, &ctx).unwrap(),
+                apply_commit_certified(&mut a, wire::COMMIT_EVENT, &s1.content, &ctx, &registry,)
+                    .unwrap(),
                 ApplyOutcome::Applied(_)
             ));
             let s2 = commit(&mut a, &alice, &tip, &CommitOp::Remove(carol_key())).unwrap();

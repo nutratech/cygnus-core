@@ -12,10 +12,11 @@
 //! in chunks small enough to keep each Commit under `MAX_CONTENT_BYTES`; its
 //! cost is reported separately.
 //!
-//! **`N` is capped by the wire format, not by this harness.** A Commit carries
+//! **`N` is limited by the wire format, not by this harness.** A Commit carries
 //! the `group_info` ratchet tree, and `content.rs` caps one content at 60,000
-//! canonical-JSON bytes. That bounds a group to roughly 112 members: `N=112`
-//! builds, `N=120` fails with `content exceeds 60000 bytes`. Sizes like 1k or
+//! canonical-JSON bytes. In this benchmark, `N=112` builds and `N=120` fails
+//! with `content exceeds 60000 bytes`; these observations depend on the
+//! benchmark identifiers and payloads. Sizes like 1k or
 //! 100k cannot be constructed at all, so there is nothing to measure there until
 //! the transport stops carrying the full tree in each Commit.
 //!
@@ -377,7 +378,7 @@ fn phase_blanked_tree(n: usize, packages: &mut Vec<Package>) {
         mut commit_id,
         mut epoch,
         ..
-    } = setup(n, 1, packages);
+    } = setup(n, 0, packages);
 
     // Keep leaf 0 and odd-indexed leaves, removing the even-indexed leaves
     // above 0. This leaves a sparse, heavily blanked tree for the next path.
@@ -431,7 +432,10 @@ fn main() {
     let n = env_usize("DMLS_SCALE_N", 96);
     assert!(n >= 4, "n must leave distinct senders and targets");
     let k = env_usize("DMLS_SCALE_K", 8).min(n - 1).max(1);
-    let m = env_usize("DMLS_SCALE_M", 4).clamp(1, (n - 1) / 2);
+    let m = env_usize("DMLS_SCALE_M", 4).clamp(
+        1,
+        ((n - 1) / 2).min(cygnus_dmls::registry::MAX_HELD_EXTREMITIES),
+    );
 
     let mut packages = Vec::new();
     println!("\n=== DMLS scale: n={n}, k={k}, m={m} ===");
