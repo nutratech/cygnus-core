@@ -8,6 +8,7 @@ use cygnus_core::{Kind, Principal};
 use openmls::prelude::{tls_codec::Deserialize, tls_codec::Serialize, *};
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::OpenMlsRustCrypto;
+use openmls_traits::storage::StorageProvider;
 use rezzy_json::Value;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -278,6 +279,7 @@ fn verify_commit_group_info(
     info: &openmls::messages::group_info::VerifiableGroupInfo,
     sender: &MemberKey,
     expected_context: Option<&GroupContext>,
+    expected_group: Option<&MlsGroup>,
 ) -> Result<(), RegistryError> {
     let members: Vec<_> = group.members().collect();
     let verify_with = |member: &Member| {
@@ -296,7 +298,13 @@ fn verify_commit_group_info(
         }
         return Err(RegistryError::Rejected("mismatch:group_info"));
     };
-    if expected_context.is_some_and(|context| verified.group_context() != context) {
+    if expected_context.is_some_and(|context| verified.group_context() != context)
+        || expected_group.is_some_and(|group| {
+            verified.group_context().group_id() != group.group_id()
+                || verified.group_context().epoch() != group.epoch()
+                || verified.group_context().extensions() != group.extensions()
+        })
+    {
         return Err(RegistryError::Rejected("mismatch:group_info"));
     }
     let Some(tree) = verified.extensions().ratchet_tree() else {
@@ -314,6 +322,14 @@ fn verify_commit_group_info(
         return Err(RegistryError::Rejected("mismatch:group_info"));
     }
     Ok(())
+}
+
+fn stored_group_context(group: &MlsGroup, provider: &OpenMlsRustCrypto) -> Option<GroupContext> {
+    provider
+        .storage()
+        .group_context::<GroupId, GroupContext>(group.group_id())
+        .ok()
+        .flatten()
 }
 
 /// Create the epoch-0 group for `group_id` and its local root branch.
@@ -1353,6 +1369,7 @@ pub fn apply_external_commit(
             &verifiable,
             &ctx.sender,
             None,
+            Some(held.group()),
         ) {
             Ok(()) if held.epoch() == new_epoch => summarize(held.group(), group_id, new_id)?,
             Ok(()) => return Ok(ApplyOutcome::Rejected("mismatch:mls_epoch")),
@@ -1482,7 +1499,14 @@ fn finish_apply(
             {
                 return Ok(ApplyOutcome::Rejected("mismatch:group_info"));
             }
-            verify_commit_group_info(held.group(), held.provider(), group_info, sender, None)?;
+            verify_commit_group_info(
+                held.group(),
+                held.provider(),
+                group_info,
+                sender,
+                None,
+                Some(held.group()),
+            )?;
             ApplyOutcome::Applied(summarize(held.group(), group_id, new_id)?)
         }
         Err(RegistryError::MissingBase) => ApplyOutcome::Deferred("missing_base_state"),
@@ -1542,12 +1566,19 @@ fn apply_event(
     // GroupInfo against that held result and ensure its signer is `ctx.sender`
     // before treating the event as idempotently applied.
     if let Some(held) = entry.branch(&new_id) {
+        if held.epoch() != target_epoch {
+            return Ok(ApplyOutcome::Rejected("mismatch:group_info"));
+        }
+        let Some(expected_context) = stored_group_context(held.group(), held.provider()) else {
+            return Ok(ApplyOutcome::Rejected("mismatch:group_info"));
+        };
         let summary = match verify_commit_group_info(
             held.group(),
             held.provider(),
             &group_info,
             &ctx.sender,
-            None,
+            Some(&expected_context),
+            Some(held.group()),
         ) {
             Ok(()) => summarize(held.group(), group_id, new_id)?,
             Err(RegistryError::Rejected(reason)) => {
@@ -1663,6 +1694,7 @@ fn apply_event(
                 &group_info,
                 &sender,
                 Some(&expected_context),
+                None,
             )?;
             if group.epoch().as_u64() != target_epoch {
                 return Err(RegistryError::Rejected("mismatch:mls_epoch"));

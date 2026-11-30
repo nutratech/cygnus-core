@@ -1,8 +1,8 @@
 //! Matrix transport constants and identifier derivations for DMLS.
 //!
-//! The event schemas and rules are specified in MSC00FD; the checked-in
-//! `docs/dmls-wasm-api.md` notes describe this implementation's transport
-//! interface. This module owns the parts that
+//! The event schemas and rules are specified in MSC00FD; the [API notes](../../res/dmls-wasm-api.md)
+//! in the `res` submodule describe this implementation's transport interface.
+//! This module owns the parts that
 //! every implementation must compute identically: the event type names, the
 //! capability flag in `m.room.create`, and the domain-separated BLAKE3
 //! identifiers.

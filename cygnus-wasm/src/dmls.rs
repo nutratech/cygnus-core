@@ -219,7 +219,7 @@ pub fn dmls_external_commit(
 /// `ctxJson` is `{"senderMember":"<principal:device>","ancestors":[event_id...]}`
 /// (`roomId` may be present and is ignored). `registryJson` is required for
 /// `m.dmls.merge` and `m.dmls.external_commit`; omitting it for either throws
-/// `bad_argument:registry_required`.
+/// `bad_argument: registry_required`.
 ///
 /// For `m.dmls.commit`, a registry is optional. A fresh Add without one
 /// returns `rejected` with `uncertified:registry_required`; a replay of an

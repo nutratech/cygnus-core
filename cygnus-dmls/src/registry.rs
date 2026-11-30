@@ -359,7 +359,8 @@ impl GroupEntry {
     /// [`RegistryError::WrongGroup`] if the branch was built for another group,
     /// [`RegistryError::AlreadyHeld`] if the commit id is already held,
     /// [`RegistryError::ExtremityCap`] if the cap would be exceeded, or
-    /// [`RegistryError::BadState`] if the branch metadata is empty.
+    /// [`RegistryError::BadState`] if the branch metadata is missing or
+    /// undecodable.
     pub fn insert_root(
         &mut self,
         commit_id: [u8; 32],
@@ -377,6 +378,8 @@ impl GroupEntry {
         if branch.meta.is_empty() {
             return Err(RegistryError::BadState("branch metadata is missing"));
         }
+        crate::branch_meta::BranchMeta::decode(&branch.meta)
+            .map_err(|_| RegistryError::BadState("invalid branch metadata"))?;
         let next_seq = self.next_seq()?;
         self.install(commit_id, branch, true);
         self.seq = next_seq;
@@ -981,6 +984,19 @@ mod tests {
         assert_eq!(
             entry.insert_root([1; 32], branch).unwrap_err(),
             RegistryError::WrongGroup
+        );
+        assert_eq!(entry.extremity_count(), 0);
+        assert_eq!(entry.state_count(), 0);
+    }
+
+    #[test]
+    fn insert_root_refuses_undecodable_metadata() {
+        let (mut branch, _) = new_group(0x33);
+        branch.set_meta(vec![0xFF]);
+        let mut entry = GroupEntry::new(GID);
+        assert_eq!(
+            entry.insert_root([1; 32], branch).unwrap_err(),
+            RegistryError::BadState("invalid branch metadata")
         );
         assert_eq!(entry.extremity_count(), 0);
         assert_eq!(entry.state_count(), 0);
