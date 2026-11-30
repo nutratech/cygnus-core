@@ -167,6 +167,21 @@ fn cutover_filter_requires_candidates_and_seal_in_the_graph() {
     graph
         .insert(GraphEvent::plain(&id, &[], "@server", 0))
         .unwrap();
+    let forged = with_event_id(json!({
+        "type": "m.room.topic",
+        "state_key": "",
+        "sender": "@server",
+        "room_id": "!room",
+        "depth": 2,
+        "origin_server_ts": 1,
+        "prev_events": [],
+        "auth_events": [],
+        "content": {"topic": "forged"}
+    }));
+    assert!(matches!(
+        RoomAuthState::filter_state_events_after_seal([(id.clone(), forged)], &graph, None),
+        Err(RezzyError::Parse(_))
+    ));
     assert!(matches!(
         RoomAuthState::from_state_events_after_seal(
             [(id.clone(), candidate.clone())],

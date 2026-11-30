@@ -65,6 +65,17 @@ impl fmt::Display for RezzyError {
 
 impl std::error::Error for RezzyError {}
 
+fn check_state_event_id(event_id: &str, event: &Value) -> Result<(), RezzyError> {
+    let computed_id = crate::envelope::event_id(event)
+        .map_err(|error| RezzyError::Parse(format!("cannot hash state event: {error}")))?;
+    if computed_id != event_id {
+        return Err(RezzyError::Parse(format!(
+            "state event ID {event_id} does not match its reference hash {computed_id}"
+        )));
+    }
+    Ok(())
+}
+
 /// The room state a server presents to base authorization.
 ///
 /// Build it from the state events selected at the event's `prev_events`; this
@@ -94,13 +105,7 @@ impl RoomAuthState {
             let state_key = state_key_value.as_str().ok_or_else(|| {
                 RezzyError::Parse("state_key must be a string when present".to_owned())
             })?;
-            let computed_id = crate::envelope::event_id(&event)
-                .map_err(|error| RezzyError::Parse(format!("cannot hash state event: {error}")))?;
-            if computed_id != event_id {
-                return Err(RezzyError::Parse(format!(
-                    "state event ID {event_id} does not match its reference hash {computed_id}"
-                )));
-            }
+            check_state_event_id(&event_id, &event)?;
             let event_type = event
                 .get("type")
                 .and_then(Value::as_str)
@@ -165,7 +170,8 @@ impl RoomAuthState {
     ///
     /// # Errors
     /// [`RezzyError::Parse`] if `seal_id` does not identify a seal in `graph`
-    /// or any candidate is absent from `graph`.
+    /// or any candidate is absent from `graph`, or a candidate's reference
+    /// hash does not match its supplied event ID.
     pub fn filter_state_events_after_seal<I>(
         events: I,
         graph: &SealGraph,
@@ -181,17 +187,21 @@ impl RoomAuthState {
                 )));
             }
         }
+        let seal_ancestors = seal_id.map(|id| graph.ancestors(id));
         let events: Vec<_> = events.into_iter().collect();
-        for (event_id, _) in &events {
+        for (event_id, event) in &events {
             if graph.get(event_id).is_none() {
                 return Err(RezzyError::Parse(format!(
                     "state candidate {event_id} is missing from the seal graph"
                 )));
             }
+            check_state_event_id(event_id, event)?;
         }
         Ok(events
             .into_iter()
-            .filter(|(event_id, _)| graph.cutover_allows(event_id, seal_id))
+            .filter(|(event_id, _)| {
+                graph.cutover_allows_with_ancestors(event_id, seal_id, seal_ancestors.as_ref())
+            })
             .collect())
     }
 
