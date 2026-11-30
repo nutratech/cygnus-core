@@ -5,11 +5,9 @@ Maps the vendored `tests/vectors/` checks to Rust tests.
 Status:
 
 - **done** — ported and passing.
-- **partial** — the rule exists, but its proposal scenario or complete
-  end-to-end path is not exercised.
+- **partial** — the rule exists, but its proposal scenario or complete end-to-end path is not exercised.
 - **needs module** — no Rust code path exists for the rule.
-- **SPEC** — intentionally not implemented; the proposals mark it as an open
-  problem or prototype.
+- **SPEC** — intentionally not implemented; the proposals mark it as an open problem or prototype.
 
 ## `pid_vectors.json` (43)
 
@@ -108,11 +106,9 @@ Status:
 
 ### P8 — principal encodings (9)
 
-`Principal::parse` enforces the sigil, exactly 43 base64url characters, the
-no-padding alphabet, canonical trailing bits, and a 32-byte payload.
-`validate_server_acl_content` applies that parser to `~` entries in ACLs. Check
-44 is labelled `P1` in the vendored vectors but belongs with these encoding
-rules, so it is listed here.
+`Principal::parse` enforces the sigil, exactly 43 base64url characters, the no-padding alphabet, canonical trailing
+bits, and a 32-byte payload. `validate_server_acl_content` applies that parser to `~` entries in ACLs. Check 44 is
+labelled `P1` in the vendored vectors but belongs with these encoding rules, so it is listed here.
 
 | #   | Check                                      | Status | Rust evidence / gap                                                                                                               |
 | --- | ------------------------------------------ | ------ | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -141,55 +137,41 @@ rules, so it is listed here.
 | P8 encodings    |      9 |      9 |       0 |            0 |
 | **Total**       | **53** | **52** |   **1** |        **0** |
 
-52 of the 53 PDU checks are done; check 37 is partial because state resolution
-is caller-owned and no production path applies the cutover filter before it. P1
-check 0 and P4 check 21 run through
-`rezzy_integration::authorize_pdu`, which validates `auth_events` citations
-against the state-before, applies v12 base auth where it applies, and then the
-Cygnus overlay. G7 seal authorization (31–34) runs through
-`auth::authorize_seal`, and the merge checks (29–30) are driven from the P1 PDUs
-in `p1_g7_fixtures`. The causal filtering predicates remain covered separately.
+52 of the 53 PDU checks are done; check 37 is partial because state resolution is caller-owned and no production path
+applies the cutover filter before it. P1 check 0 and P4 check 21 run through `rezzy_integration::authorize_pdu`, which
+validates `auth_events` citations against the state-before, applies v12 base auth where it applies, and then the Cygnus
+overlay. G7 seal authorization (31–34) runs through `auth::authorize_seal`, and the merge checks (29–30) are driven from
+the P1 PDUs in `p1_g7_fixtures`. The causal filtering predicates remain covered separately.
 
-The regenerated PDU fixtures now omit `m.room.create` from `auth_events`, as
-required by room v12. The proposal model and vector source should stay in sync
-with the vendored files; otherwise event IDs, hashes and the derived room ID
+The regenerated PDU fixtures now omit `m.room.create` from `auth_events`, as required by room v12. The proposal model
+and vector source should stay in sync with the vendored files; otherwise event IDs, hashes and the derived room ID
 drift.
 
 ## Rezzy integration
 
-`rezzy_integration` maps Cygnus PDUs to Rezzy's generic event model and runs
-base v12 authorization under the optional `state-res` feature. Rezzy registers
-`tk.nutra.cygnus.12` as a v12-derived version (`V2_1`), accepts principal
-senders, and permits `m.room.user_epoch`, `m.room.server_epoch`,
-`m.room.server_seal`, and `m.room.server_acl` in `auth_events`. Epoch and seal
-events are skipped by base auth because §5.3/§5.6 fully define their sender,
-admission, signature, and chain rules; `src/auth.rs` owns those checks. All
-other events run base auth and then the Cygnus overlay. Cygnus event hashing and
-signatures stay in `envelope.rs`; Rezzy's redaction table is not used for Cygnus
-event IDs.
+`rezzy_integration` maps Cygnus PDUs to Rezzy's generic event model and runs base v12 authorization under the optional
+`state-res` feature. Rezzy registers `tk.nutra.cygnus.12` as a v12-derived version (`V2_1`), accepts principal senders,
+and permits `m.room.user_epoch`, `m.room.server_epoch`, `m.room.server_seal`, and `m.room.server_acl` in `auth_events`.
+Epoch and seal events are skipped by base auth because §5.3/§5.6 fully define their sender, admission, signature, and
+chain rules; `src/auth.rs` owns those checks. All other events run base auth and then the Cygnus overlay. Cygnus event
+hashing and signatures stay in `envelope.rs`; Rezzy's redaction table is not used for Cygnus event IDs.
 
 Limits of the overlay, which callers must account for:
 
-- Prefer `authorize_pdu`: it validates citations, routes with
-  `base_auth_applies`, runs base auth where it applies, and then the matching
-  Cygnus check (create, active or burned epoch, seal, or user event). It does
-  not update state; the caller applies an accepted event to both the
-  `RoomAuthState` and the `AuthContext`.
-- Callers that route by hand must pair them correctly. Seal events skip base
-  auth only because `auth::authorize_seal` replaces it; epoch events are checked
-  by `authorize_active_epoch`/`authorize_burn`, and the `*_with_citations`
-  wrappers validate the event's cited auth state first. A caller that skips base
-  auth without running the corresponding Cygnus check has no authorization at
-  all.
-- The raw overlay functions do not validate `auth_events` citations. Callers
-  must use `authorize_pdu` or the `*_with_citations` wrappers (or perform the
-  same state-before validation themselves). `validate_auth_event_citations`
-  rejects stale, missing, duplicate, and non-state citations. The caller still
-  selects the complete required auth-event set under room v12 and §5.1.
-- `AuthContext` trusts the `VerifiedEpoch` values placed in it. Its epoch maps
-  are private: `insert_epoch` files each epoch under its own principal, and a
-  `VerifiedEpoch` can only come from the verification functions (or
-  `from_parts_unchecked` behind `test-support`). Membership, creators, join rule
-  and ACL are still caller-selected state.
+- Prefer `authorize_pdu`: it validates citations, routes with `base_auth_applies`, runs base auth where it applies, and
+  then the matching Cygnus check (create, active or burned epoch, seal, or user event). It does not update state; the
+  caller applies an accepted event to both the `RoomAuthState` and the `AuthContext`.
+- Callers that route by hand must pair them correctly. Seal events skip base auth only because `auth::authorize_seal`
+  replaces it; epoch events are checked by `authorize_active_epoch`/`authorize_burn`, and the `*_with_citations`
+  wrappers validate the event's cited auth state first. A caller that skips base auth without running the corresponding
+  Cygnus check has no authorization at all.
+- The raw overlay functions do not validate `auth_events` citations. Callers must use `authorize_pdu` or the
+  `*_with_citations` wrappers (or perform the same state-before validation themselves). `validate_auth_event_citations`
+  rejects stale, missing, duplicate, and non-state citations. The caller still selects the complete required auth-event
+  set under room v12 and §5.1.
+- `AuthContext` trusts the `VerifiedEpoch` values placed in it. Its epoch maps are private: `insert_epoch` files each
+  epoch under its own principal, and a `VerifiedEpoch` can only come from the verification functions (or
+  `from_parts_unchecked` behind `test-support`). Membership, creators, join rule and ACL are still caller-selected
+  state.
 
 G3–G7 in `known_gaps` are SPEC and intentionally not implemented.

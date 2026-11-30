@@ -9,10 +9,13 @@ _help:
 .PHONY: all
 all: format lint doc test
 
+
+PRETTIER_WIDTH ?= 80
+
 .PHONY: format
 format: ##H Format code
 	$(CARGO) fmt
-	-prettier -w $$(git ls-files '*.md' '*.y*ml' '*.json')
+	-prettier --prose-wrap always --print-width $(PRETTIER_WIDTH) --write $$(git ls-files '*.md' '*.y*ml' '*.json')
 	-pre-commit run --all-files
 
 .PHONY: fix

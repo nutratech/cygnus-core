@@ -1,7 +1,7 @@
 {
   "overrides": [
     {
-      "files": ["*.json", ".prettierrc", "*.yaml"],
+      "files": ["*.json", ".prettierrc", "*.yaml", "*.md"],
       "options": {
         "tabWidth": 2,
         "useTabs": false
