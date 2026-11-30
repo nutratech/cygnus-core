@@ -500,6 +500,8 @@ class Rfc9420Tree(RatchetTree):
         The kept left subtree keeps its node indices and spans; the old root and
         right half are dropped, so nothing is blanked.
         """
+        if new_count > self.member_count:
+            raise InvalidTree("_shrink_to cannot increase the member count")
         capacity = rfc9420_capacity(new_count)
         keep = 2 * capacity - 1
         for leaf_index in range(new_count, self.member_count):

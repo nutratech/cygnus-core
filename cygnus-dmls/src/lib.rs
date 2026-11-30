@@ -65,6 +65,14 @@ fn mls<E: Debug>(error: E) -> Error {
     Error::Mls(format!("{error:?}"))
 }
 
+fn validate_add_credential(key_package: &KeyPackage) -> Result<()> {
+    let basic = BasicCredential::try_from(key_package.leaf_node().credential().clone())
+        .map_err(|_| Error::Identity("KeyPackage credential"))?;
+    MemberIdentity::from_credential_bytes(basic.identity())
+        .map_err(|_| Error::Identity("KeyPackage credential"))?;
+    Ok(())
+}
+
 /// A Cygnus member identity as committed by an MLS credential.
 ///
 /// The credential encoding is length-prefixed and domain-separated so it can
@@ -409,7 +417,8 @@ impl DmlsClient {
     /// # Errors
     ///
     /// Returns [`Error::NoGroup`] if this client has no group, or
-    /// [`Error::Mls`] if `OpenMLS` rejects the message.
+    /// [`Error::Identity`] if a staged Add contains a non-Cygnus credential,
+    /// or [`Error::Mls`] if `OpenMLS` rejects the message.
     pub fn receive(&mut self, message: &[u8]) -> Result<Received> {
         let group = self.group.as_mut().ok_or(Error::NoGroup)?;
         let message = MlsMessageIn::tls_deserialize_exact(message).map_err(mls)?;
@@ -423,6 +432,9 @@ impl DmlsClient {
                 Ok(Received::Application(application.into_bytes()))
             }
             ProcessedMessageContent::StagedCommitMessage(staged) => {
+                for queued_add in staged.add_proposals() {
+                    validate_add_credential(queued_add.add_proposal().key_package())?;
+                }
                 group
                     .merge_staged_commit(&self.provider, *staged)
                     .map_err(mls)?;
@@ -448,11 +460,7 @@ impl DmlsClient {
     /// a valid Cygnus identity, or [`Error::Mls`] if proposal storage fails.
     pub fn store_proposal(&mut self, proposal: QueuedProposal) -> Result<()> {
         if let Proposal::Add(add) = proposal.proposal() {
-            let leaf = add.key_package().leaf_node();
-            let basic = BasicCredential::try_from(leaf.credential().clone())
-                .map_err(|_| Error::Identity("KeyPackage credential"))?;
-            MemberIdentity::from_credential_bytes(basic.identity())
-                .map_err(|_| Error::Identity("KeyPackage credential"))?;
+            validate_add_credential(add.key_package())?;
         }
         let group = self.group.as_mut().ok_or(Error::NoGroup)?;
         group
@@ -711,6 +719,40 @@ mod tests {
             alice.store_proposal(queued),
             Err(Error::Identity("KeyPackage credential"))
         ));
+    }
+
+    #[test]
+    fn receive_rejects_a_commit_with_a_non_cygnus_add() {
+        let mut alice = client(ALICE, "ALICE1", 18);
+        let mut bob = client(BOB, "BOB1", 19);
+        alice.create_group(b"cygnus-dmls-bad-commit-add").unwrap();
+        let add = alice.add_member(&bob.key_package().unwrap()).unwrap();
+        bob.join_group(&add.welcome).unwrap();
+
+        let provider = OpenMlsRustCrypto::default();
+        let seed = [20_u8; 32];
+        let public = <[u8; 32]>::from(SigningKey::from(seed).verification_key());
+        let pair =
+            SignatureKeyPair::from_raw(SignatureScheme::ED25519, seed.to_vec(), public.to_vec());
+        let credential = CredentialWithKey {
+            credential: BasicCredential::new(b"not-a-cygnus-identity".to_vec()).into(),
+            signature_key: public.to_vec().into(),
+        };
+        let package = KeyPackage::builder()
+            .build(CIPHERSUITE, &provider, &pair, credential)
+            .unwrap();
+        let (commit, _, _) = bob
+            .group
+            .as_mut()
+            .unwrap()
+            .add_members(&bob.provider, &bob.signer, &[package.key_package().clone()])
+            .unwrap();
+
+        assert!(matches!(
+            alice.receive(&commit.to_bytes().unwrap()),
+            Err(Error::Identity("KeyPackage credential"))
+        ));
+        assert_eq!(alice.epoch(), Some(1));
     }
 
     #[test]

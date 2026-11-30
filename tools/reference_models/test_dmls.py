@@ -376,6 +376,16 @@ def check_resolution_and_wire_cost() -> dict:
 
 def check_tree_padding_and_parent_hashes() -> None:
     """Check padding invariants and the nearest-parent hash chain."""
+    tree = Rfc9420Tree(8)
+    assert not tree._shrink_to(6)
+    assert tree.member_count == 6
+    try:
+        tree._shrink_to(7)
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("_shrink_to accepted a larger member count")
+
     tree = RatchetTree(4)
     for leaf_index in range(4):
         tree.set_leaf(

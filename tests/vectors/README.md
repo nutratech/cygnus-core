@@ -32,6 +32,7 @@ the harness can assert that known gaps stay gaps instead of silently passing.
 
 When updating the source commit, refresh all three PID vector files, the
 `provenance.json` manifest, the DMLS fixtures, and the reference-model files in
-the same change. Re-apply the local `dmls_tree.py` validation changes and the
-matching `test_dmls.py` cases after copying the upstream files, then update
-their manifest hashes; a plain copy would drop those adjustments.
+the same change. Update the PID vector SHA-256 table above alongside the vector
+files and provenance manifest. Re-apply the local `dmls_tree.py` validation
+changes and the matching `test_dmls.py` cases after copying the upstream files,
+then update their manifest hashes; a plain copy would drop those adjustments.
