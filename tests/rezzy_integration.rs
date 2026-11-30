@@ -180,7 +180,7 @@ fn cutover_filter_requires_candidates_and_seal_in_the_graph() {
     }));
     assert!(matches!(
         RoomAuthState::filter_state_events_after_seal([(id.clone(), forged)], &graph, None),
-        Err(RezzyError::Parse(_))
+        Err(RezzyError::EventId { .. })
     ));
     assert!(matches!(
         RoomAuthState::from_state_events_after_seal(
@@ -303,7 +303,7 @@ fn duplicate_state_pairs_are_rejected() {
         ("$other-member".to_owned(), second),
     ])
     .unwrap_err();
-    assert!(matches!(error, RezzyError::Parse(_)), "{error}");
+    assert!(matches!(error, RezzyError::EventId { .. }), "{error}");
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn state_event_pair_must_match_its_embedded_event_id() {
     let mut member = member_event();
     member["event_id"] = json!("$embedded");
     let error = RoomAuthState::from_state_events([("$supplied".to_owned(), member)]).unwrap_err();
-    assert!(matches!(error, RezzyError::Parse(_)), "{error}");
+    assert!(matches!(error, RezzyError::EventId { .. }), "{error}");
 }
 
 #[test]
@@ -321,7 +321,7 @@ fn conflicting_pdus_with_the_same_state_event_id_are_rejected() {
     second["content"]["custodian"] = json!("~other");
     let error = RoomAuthState::from_state_events([(member_id(), first), (member_id(), second)])
         .unwrap_err();
-    assert!(matches!(error, RezzyError::Parse(_)), "{error}");
+    assert!(matches!(error, RezzyError::EventId { .. }), "{error}");
 }
 
 #[test]

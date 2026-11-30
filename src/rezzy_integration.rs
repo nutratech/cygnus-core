@@ -76,7 +76,6 @@ fn check_state_event_id(event_id: &str, event: &Value) -> Result<(), RezzyError>
     }
     Ok(())
 }
-}
 
 /// The room state a server presents to base authorization.
 ///
@@ -93,7 +92,9 @@ impl RoomAuthState {
     /// are rejected rather than overwritten.
     ///
     /// # Errors
-    /// [`RezzyError::Parse`] for malformed PDUs or conflicting state entries.
+    /// [`RezzyError::Parse`] for malformed PDUs or conflicting state entries,
+    /// and [`RezzyError::EventId`] when a state event's reference hash does not
+    /// match its supplied event ID.
     pub fn from_state_events<I>(events: I) -> Result<Self, RezzyError>
     where
         I: IntoIterator<Item = (String, Value)>,
@@ -171,9 +172,10 @@ impl RoomAuthState {
     /// is the resolved seal, or `None` when the room has none.
     ///
     /// # Errors
-    /// [`RezzyError::Parse`] if `seal_id` does not identify a seal in `graph`
-    /// or any candidate is absent from `graph`, or a candidate's reference
-    /// hash does not match its supplied event ID.
+    /// [`RezzyError::Parse`] if `seal_id` does not identify a seal in `graph`,
+    /// any candidate is absent from `graph` or cannot be hashed, and
+    /// [`RezzyError::EventId`] when a candidate's reference hash does not match
+    /// its supplied event ID.
     pub fn filter_state_events_after_seal<I>(
         events: I,
         graph: &SealGraph,
