@@ -139,9 +139,14 @@ fn setup(n: usize, m: usize, packages: &mut Vec<Package>) -> Setup {
 
     // Add everyone except the joiners first, then the joiners last so the final
     // Welcome gives them the tip state.
-    let mut order: Vec<usize> = (m + 1..n).collect();
-    order.extend(1..=m);
-    let chunks: Vec<Vec<usize>> = order.chunks(ADD_CHUNK).map(<[usize]>::to_vec).collect();
+    let non_joiners: Vec<usize> = (m + 1..n).collect();
+    let mut chunks: Vec<Vec<usize>> = non_joiners
+        .chunks(ADD_CHUNK)
+        .map(<[usize]>::to_vec)
+        .collect();
+    if m > 0 {
+        chunks.push((1..=m).collect());
+    }
 
     let added = Instant::now();
     let mut commit_id = summary.commit_id;
