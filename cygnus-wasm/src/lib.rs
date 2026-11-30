@@ -15,6 +15,7 @@ pub use dmls::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use cygnus_core::{
     bootstrap::{self, RotationKey},
+    cert::{sign_device_root, verify_device_root},
     envelope, link, DeviceCertificate, Kind, Link, Payload, Principal,
 };
 use ed25519_zebra::SigningKey;
@@ -224,6 +225,86 @@ pub fn create_device_certificate(
     )
     .map_err(err)?;
     rezzy_json::to_canonical_string(&certificate).map_err(err)
+}
+
+/// Sign an `m.room.device_root` tuple with the principal's master key and
+/// return the unpadded base64url signature.
+///
+/// `userEpochHeight` and `generation` are decimal strings, since protocol
+/// heights exceed what a JS number represents exactly. `previousRoot` is empty
+/// for the first root at an epoch height, otherwise the event ID being replaced.
+///
+/// # Errors
+/// Throws for a non-user principal, a zero generation, a malformed
+/// `previousRoot`, or a malformed seed or self-signing key.
+#[wasm_bindgen(js_name = signDeviceRootMaster)]
+// `wasm-bindgen` maps `Option<String>` to `string | undefined`; a borrowed
+// option is not an exportable argument type.
+#[allow(clippy::needless_pass_by_value)]
+pub fn sign_device_root_master(
+    principal: &str,
+    user_epoch_height: &str,
+    generation: &str,
+    self_signing_key: &str,
+    previous_root: Option<String>,
+    master_seed: &str,
+) -> Result<String, JsError> {
+    let height = user_epoch_height
+        .parse::<u64>()
+        .map_err(|_| JsError::new("user_epoch_height must be a decimal u64"))?;
+    let generation = generation
+        .parse::<u64>()
+        .map_err(|_| JsError::new("generation must be a decimal u64"))?;
+    let previous = previous_root.as_deref().filter(|root| !root.is_empty());
+    sign_device_root(
+        principal,
+        height,
+        generation,
+        self_signing_key,
+        previous,
+        &signing_key(master_seed)?,
+    )
+    .map_err(err)
+}
+
+/// Verify an `m.room.device_root` tuple against the master key from the
+/// principal's active user epoch.
+///
+/// `userEpochHeight` and `generation` are decimal strings. `previousRoot` is
+/// empty or `null` for the first root at an epoch height.
+///
+/// # Errors
+/// Throws when the tuple is malformed or the master signature does not verify.
+#[wasm_bindgen(js_name = verifyDeviceRootMaster)]
+// `wasm-bindgen` maps `Option<String>` to `string | undefined`; a borrowed
+// option is not an exportable argument type.
+#[allow(clippy::needless_pass_by_value)]
+pub fn verify_device_root_master(
+    principal: &str,
+    user_epoch_height: &str,
+    generation: &str,
+    self_signing_key: &str,
+    previous_root: Option<String>,
+    master_key: &str,
+    signature: &str,
+) -> Result<(), JsError> {
+    let height = user_epoch_height
+        .parse::<u64>()
+        .map_err(|_| JsError::new("user_epoch_height must be a decimal u64"))?;
+    let generation = generation
+        .parse::<u64>()
+        .map_err(|_| JsError::new("generation must be a decimal u64"))?;
+    let previous = previous_root.as_deref().filter(|root| !root.is_empty());
+    verify_device_root(
+        principal,
+        height,
+        generation,
+        self_signing_key,
+        previous,
+        &key(master_key)?,
+        signature,
+    )
+    .map_err(err)
 }
 
 /// Set the content hash and add the device signature to an event that

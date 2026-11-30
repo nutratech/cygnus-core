@@ -1,6 +1,6 @@
 //! Self-contained master → self-signing → device certificates (§5.2.1).
 
-use crate::{link::verify, Error, Principal, DEVICE_CERT_TAG};
+use crate::{link::verify, Error, Principal, DEVICE_CERT_TAG, DEVICE_ROOT_TAG};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use ed25519_zebra::{SigningKey, VerificationKey};
 use rezzy_json::Value;
@@ -130,6 +130,105 @@ impl DeviceCertificate {
         );
         Ok(Value::Object(object))
     }
+}
+
+/// Sign an `m.room.device_root` tuple with the principal's master key.
+///
+/// The signature covers `matrix-cygnus-device-root-v1\0` followed by the
+/// canonical JSON object
+/// `{"generation":…,"previous_root":…,"principal":…,"self_signing_key":…,"user_epoch_height":…}`.
+/// `previous_root` is `null` for the first root at an epoch height, otherwise
+/// the event ID being replaced.
+///
+/// # Errors
+/// Returns [`Error::Principal`] for a non-canonical user principal,
+/// [`Error::DeviceRoot`] for a zero generation or malformed `previous_root`,
+/// and certificate errors for an invalid `self_signing_key`.
+pub fn sign_device_root(
+    principal: &str,
+    user_epoch_height: u64,
+    generation: u64,
+    self_signing_key: &str,
+    previous_root: Option<&str>,
+    master: &SigningKey,
+) -> Result<String, Error> {
+    let statement = device_root_statement(
+        principal,
+        user_epoch_height,
+        generation,
+        self_signing_key,
+        previous_root,
+    )?;
+    let signature = master.sign(&[DEVICE_ROOT_TAG, &statement].concat());
+    Ok(B64.encode(signature.to_bytes()))
+}
+
+/// Verify an `m.room.device_root` tuple against the master key from the
+/// principal's active user epoch.
+///
+/// # Errors
+/// Returns [`Error::DeviceRoot`] when the tuple is malformed or the signature
+/// does not verify under `master_key`.
+pub fn verify_device_root(
+    principal: &str,
+    user_epoch_height: u64,
+    generation: u64,
+    self_signing_key: &str,
+    previous_root: Option<&str>,
+    master_key: &[u8; 32],
+    signature: &str,
+) -> Result<(), Error> {
+    let statement = device_root_statement(
+        principal,
+        user_epoch_height,
+        generation,
+        self_signing_key,
+        previous_root,
+    )?;
+    let signature = decode_signature(signature)?;
+    verify(master_key, &[DEVICE_ROOT_TAG, &statement].concat(), &signature)
+        .map_err(|_| Error::DeviceRoot("master signature does not verify"))
+}
+
+/// Build the canonical signed statement for a device root.
+fn device_root_statement(
+    principal: &str,
+    user_epoch_height: u64,
+    generation: u64,
+    self_signing_key: &str,
+    previous_root: Option<&str>,
+) -> Result<Vec<u8>, Error> {
+    let parsed = Principal::parse(principal)?;
+    if parsed.kind != crate::link::Kind::User || parsed.to_id() != principal {
+        return Err(Error::Principal);
+    }
+    if generation == 0 {
+        return Err(Error::DeviceRoot("generation must be at least 1"));
+    }
+    decode_key(self_signing_key)?;
+    if let Some(root) = previous_root {
+        let body = root.strip_prefix('$').unwrap_or("");
+        if body.is_empty()
+            || body.len() > 254
+            || !body
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(Error::DeviceRoot("invalid previous_root"));
+        }
+    }
+    let mut object = rezzy_json::Object::new();
+    object.insert("generation".into(), generation.into());
+    object.insert(
+        "previous_root".into(),
+        previous_root.map_or(Value::Null, |root| Value::String(root.into())),
+    );
+    object.insert("principal".into(), principal.into());
+    object.insert("self_signing_key".into(), self_signing_key.into());
+    object.insert("user_epoch_height".into(), user_epoch_height.into());
+    Ok(rezzy_json::to_canonical_string(&Value::Object(object))
+        .expect("device-root statements contain only canonical JSON values")
+        .into_bytes())
 }
 
 /// Validate a device ID's length and permitted ASCII characters.
@@ -313,5 +412,79 @@ mod tests {
         let (sender, master_key, mut value) = signed_certificate();
         value["device_id"] = json!("DEVICE-2");
         assert!(DeviceCertificate::parse_and_verify(&value, &sender, &master_key).is_err());
+    }
+
+    fn device_root_fixture() -> (String, [u8; 32], String) {
+        let master = SigningKey::from([0x51; 32]);
+        let principal = Principal {
+            kind: crate::link::Kind::User,
+            root: [0x44; 32],
+        }
+        .to_id();
+        let self_signing = B64.encode(<[u8; 32]>::from(SigningKey::from([0x52; 32]).verification_key()));
+        (principal, <[u8; 32]>::from(master.verification_key()), self_signing)
+    }
+
+    #[test]
+    fn signs_and_verifies_device_root_tuples() {
+        let (principal, master_key, self_signing) = device_root_fixture();
+        let master = SigningKey::from([0x51; 32]);
+        for (height, generation, previous) in [
+            (0u64, 1u64, None),
+            (0, 2, Some("$previous")),
+            (7, 1, None),
+        ] {
+            let signature = sign_device_root(
+                &principal, height, generation, &self_signing, previous, &master,
+            )
+            .unwrap();
+            verify_device_root(
+                &principal, height, generation, &self_signing, previous, &master_key, &signature,
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn rejects_a_device_root_signed_for_another_principal_or_tuple() {
+        let (principal, master_key, self_signing) = device_root_fixture();
+        let master = SigningKey::from([0x51; 32]);
+        let signature = sign_device_root(
+            &principal, 0, 1, &self_signing, None, &master,
+        )
+        .unwrap();
+        let other = Principal {
+            kind: crate::link::Kind::User,
+            root: [0x45; 32],
+        }
+        .to_id();
+        assert_eq!(
+            verify_device_root(&other, 0, 1, &self_signing, None, &master_key, &signature),
+            Err(Error::DeviceRoot("master signature does not verify"))
+        );
+        assert_eq!(
+            verify_device_root(&principal, 1, 1, &self_signing, None, &master_key, &signature),
+            Err(Error::DeviceRoot("master signature does not verify"))
+        );
+        assert_eq!(
+            verify_device_root(&principal, 0, 2, &self_signing, None, &master_key, &signature),
+            Err(Error::DeviceRoot("master signature does not verify"))
+        );
+    }
+
+    #[test]
+    fn rejects_zero_generation_and_malformed_previous_root() {
+        let (principal, _, self_signing) = device_root_fixture();
+        let master = SigningKey::from([0x51; 32]);
+        assert_eq!(
+            sign_device_root(&principal, 0, 0, &self_signing, None, &master),
+            Err(Error::DeviceRoot("generation must be at least 1"))
+        );
+        for bad in ["", "previous", "$$"] {
+            assert_eq!(
+                sign_device_root(&principal, 0, 1, &self_signing, Some(bad), &master),
+                Err(Error::DeviceRoot("invalid previous_root"))
+            );
+        }
     }
 }

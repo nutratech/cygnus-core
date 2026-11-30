@@ -29,6 +29,8 @@ pub const ROT_TAG: &[u8] = b"matrix-cygnus-rot-v1\0";
 pub const LINK_TAG: &[u8] = b"matrix-cygnus-link-v1\0";
 /// Domain tag for user-device certificates (§5.2.1), including trailing NUL.
 pub const DEVICE_CERT_TAG: &[u8] = b"matrix-cygnus-device-cert-v1\0";
+/// Domain tag for `m.room.device_root` master signatures, including trailing NUL.
+pub const DEVICE_ROOT_TAG: &[u8] = b"matrix-cygnus-device-root-v1\0";
 
 /// `BLAKE3(ROT_TAG ‖ key)`: the commitment to a future rotation key.
 #[must_use]
