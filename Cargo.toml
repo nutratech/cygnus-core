@@ -20,6 +20,7 @@ blake3 = { version = "1.5", default-features = false }
 ed25519-zebra = { version = "5", default-features = false }
 rand_core = { version = "0.10", default-features = false }
 sha2 = "0.11"
+zeroize = { version = "1", default-features = false }
 # Tracks the rezzy `dev` branch (the strict `Value` canonical writer landed there);
 # Cargo.lock pins the exact commit.
 # Bump with `cargo update -p rezzy-json`; keep the source identical across every rezzy dependency.

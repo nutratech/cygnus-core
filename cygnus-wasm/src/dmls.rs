@@ -18,7 +18,7 @@ fn registry() -> MutexGuard<'static, Registry> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn js(error: api::ApiError) -> JsError {
+fn js(error: &api::ApiError) -> JsError {
     JsError::new(&error.to_string())
 }
 
@@ -31,7 +31,7 @@ fn js(error: api::ApiError) -> JsError {
 /// Throws for a malformed identity or seed, or an MLS failure.
 #[wasm_bindgen(js_name = dmlsKeyPackage)]
 pub fn dmls_key_package(identity_json: &str, device_seed_b64: &str) -> Result<String, JsError> {
-    api::key_package(identity_json, device_seed_b64).map_err(js)
+    api::key_package(identity_json, device_seed_b64).map_err(|error| js(&error))
 }
 
 /// Create the epoch-0 group for `roomId` and install it locally.
@@ -48,7 +48,8 @@ pub fn dmls_create_group(
     device_seed_b64: &str,
     room_id: &str,
 ) -> Result<String, JsError> {
-    api::create_group(&mut registry(), identity_json, device_seed_b64, room_id).map_err(js)
+    api::create_group(&mut registry(), identity_json, device_seed_b64, room_id)
+        .map_err(|error| js(&error))
 }
 
 /// Produce one Commit from a single membership operation.
@@ -73,6 +74,7 @@ pub fn dmls_commit(
     ops_json: &str,
     base_json: Option<String>,
 ) -> Result<String, JsError> {
+    let base_json = base_json.map(String::into_boxed_str);
     api::commit(
         &mut registry(),
         group_id_json,
@@ -80,7 +82,7 @@ pub fn dmls_commit(
         ops_json,
         base_json.as_deref(),
     )
-    .map_err(js)
+    .map_err(|error| js(&error))
 }
 
 /// Build the to-device `m.dmls.welcome` content once the Commit's event id is
@@ -106,7 +108,7 @@ pub fn dmls_welcome_content(
         key_package_id,
         welcome_b64,
     )
-    .map_err(js)?;
+    .map_err(|error| js(&error))?;
     let mut object = rezzy_json::Object::new();
     object.insert(
         "eventType".into(),
@@ -142,14 +144,14 @@ pub fn dmls_plan_merge(
         requested_json,
         registry_json,
     )
-    .map_err(js)
+    .map_err(|error| js(&error))
 }
 
 /// Plan and build an `m.dmls.merge` Commit.
 ///
 /// Inputs are as `dmlsPlanMerge`. The Commit resolves every requested state and
 /// uses the plan's base. `keyPackagesJson` is an optional JSON array of
-/// base64url KeyPackages, exactly one per member the plan Adds; a plan that
+/// base64url `KeyPackages`, exactly one per member the plan Adds; a plan that
 /// needs an Add without it is `rejected` with `missing_key_package`.
 ///
 /// Returns `{status:"merged", eventType, content, groupId, commitId, epoch,
@@ -165,6 +167,7 @@ pub fn dmls_merge(
     registry_json: &str,
     key_packages_json: Option<String>,
 ) -> Result<String, JsError> {
+    let key_packages_json = key_packages_json.map(String::into_boxed_str);
     api::merge(
         &mut registry(),
         group_id_json,
@@ -173,15 +176,16 @@ pub fn dmls_merge(
         registry_json,
         key_packages_json.as_deref(),
     )
-    .map_err(js)
+    .map_err(|error| js(&error))
 }
 
 /// Join a group by external Commit against a target extremity.
 ///
 /// `targetJson` is the target extremity (`{mls_epoch, commit_id, event_id}`)
 /// and `sourceContentJson` is the content of the event that produced it. Wasm
-/// checks that the source content's `mls_epoch`/`commit_id` are the target's
-/// and takes `group_info` from it.
+/// checks that the source content matches the target and takes `group_info`
+/// from it. `registryJson` must certify the joining device under an active
+/// device root.
 ///
 /// Returns `{eventType, content, groupId, commitId, epoch, members}`.
 ///
@@ -194,6 +198,7 @@ pub fn dmls_external_commit(
     room_id: &str,
     target_json: &str,
     source_content_json: &str,
+    registry_json: &str,
 ) -> Result<String, JsError> {
     api::external_commit(
         &mut registry(),
@@ -202,8 +207,9 @@ pub fn dmls_external_commit(
         room_id,
         target_json,
         source_content_json,
+        registry_json,
     )
-    .map_err(js)
+    .map_err(|error| js(&error))
 }
 
 /// Apply a received Commit, merge, or external Commit.
@@ -226,6 +232,7 @@ pub fn dmls_apply_commit(
     ctx_json: &str,
     registry_json: Option<String>,
 ) -> Result<String, JsError> {
+    let registry_json = registry_json.map(String::into_boxed_str);
     api::apply_commit(
         &mut registry(),
         group_id_json,
@@ -234,7 +241,7 @@ pub fn dmls_apply_commit(
         ctx_json,
         registry_json.as_deref(),
     )
-    .map_err(js)
+    .map_err(|error| js(&error))
 }
 
 /// Authorize a received `m.dmls.reboot` without changing local state.
@@ -253,7 +260,8 @@ pub fn dmls_check_reboot(
     content_json: &str,
     ctx_json: &str,
 ) -> Result<String, JsError> {
-    api::check_reboot(&registry(), group_id_json, content_json, ctx_json).map_err(js)
+    api::check_reboot(&registry(), group_id_json, content_json, ctx_json)
+        .map_err(|error| js(&error))
 }
 
 /// Join a group from a received `m.dmls.welcome`.
@@ -275,6 +283,7 @@ pub fn dmls_join_welcome(
     welcome_content_json: &str,
     secrets_b64: Option<String>,
 ) -> Result<String, JsError> {
+    let secrets_b64 = secrets_b64.map(String::into_boxed_str);
     api::join_welcome(
         &mut registry(),
         identity_json,
@@ -282,12 +291,12 @@ pub fn dmls_join_welcome(
         welcome_content_json,
         secrets_b64.as_deref(),
     )
-    .map_err(js)
+    .map_err(|error| js(&error))
 }
 
 /// Start a replacement group after unrecoverable state loss (00FD §11).
 ///
-/// `keyPackagesJson` is a JSON array of base64url serialized KeyPackages, one
+/// `keyPackagesJson` is a JSON array of base64url serialized `KeyPackages`, one
 /// per member carried over. `baseJson` is the held old-group extremity
 /// (`{mls_epoch, commit_id, event_id}`).
 ///
@@ -296,7 +305,7 @@ pub fn dmls_join_welcome(
 /// content with `dmlsWelcomeContent` once the new Commit's event id is known.
 ///
 /// # Errors
-/// Throws for a malformed argument, a non-member KeyPackage, or an MLS failure.
+/// Throws for a malformed argument, a non-member `KeyPackage`, or an MLS failure.
 #[wasm_bindgen(js_name = dmlsReboot)]
 pub fn dmls_reboot(
     group_id_json: &str,
@@ -313,7 +322,7 @@ pub fn dmls_reboot(
         key_packages_json,
         base_json,
     )
-    .map_err(js)
+    .map_err(|error| js(&error))
 }
 
 /// Encrypt one application message at the named branch or the sole tip.
@@ -335,6 +344,7 @@ pub fn dmls_encrypt(
     inner_content_json: &str,
     at_commit_id: Option<String>,
 ) -> Result<String, JsError> {
+    let at_commit_id = at_commit_id.map(String::into_boxed_str);
     api::encrypt(
         &mut registry(),
         group_id_json,
@@ -344,7 +354,7 @@ pub fn dmls_encrypt(
         inner_content_json,
         at_commit_id.as_deref(),
     )
-    .map_err(js)
+    .map_err(|error| js(&error))
 }
 
 /// Decrypt one application message, trying every held state at its epoch.
@@ -361,7 +371,7 @@ pub fn dmls_decrypt(
     content_json: &str,
     room_id: &str,
 ) -> Result<String, JsError> {
-    api::decrypt(&mut registry(), group_id_json, content_json, room_id).map_err(js)
+    api::decrypt(&mut registry(), group_id_json, content_json, room_id).map_err(|error| js(&error))
 }
 
 /// Serialize a loaded group to its versioned blob, base64url encoded.
@@ -370,7 +380,7 @@ pub fn dmls_decrypt(
 /// Throws for an unknown group.
 #[wasm_bindgen(js_name = dmlsExportGroup)]
 pub fn dmls_export_group(group_id_json: &str) -> Result<String, JsError> {
-    api::export_group(&registry(), group_id_json).map_err(js)
+    api::export_group(&registry(), group_id_json).map_err(|error| js(&error))
 }
 
 /// Import a group blob, replacing a loaded entry atomically.
@@ -381,7 +391,7 @@ pub fn dmls_export_group(group_id_json: &str) -> Result<String, JsError> {
 /// Throws for a malformed blob, an unsupported version, or a stale `seq`.
 #[wasm_bindgen(js_name = dmlsImportGroup)]
 pub fn dmls_import_group(state_b64: &str) -> Result<String, JsError> {
-    api::import_group(&mut registry(), state_b64).map_err(js)
+    api::import_group(&mut registry(), state_b64).map_err(|error| js(&error))
 }
 
 /// Whether a group is loaded in this wasm instance.
@@ -390,7 +400,7 @@ pub fn dmls_import_group(state_b64: &str) -> Result<String, JsError> {
 /// Throws for a malformed group id.
 #[wasm_bindgen(js_name = dmlsHasGroup)]
 pub fn dmls_has_group(group_id_json: &str) -> Result<bool, JsError> {
-    api::has_group(&registry(), group_id_json).map_err(js)
+    api::has_group(&registry(), group_id_json).map_err(|error| js(&error))
 }
 
 /// Drop a group from wasm memory. The persisted blob is untouched.
@@ -399,5 +409,5 @@ pub fn dmls_has_group(group_id_json: &str) -> Result<bool, JsError> {
 /// Throws for a malformed group id.
 #[wasm_bindgen(js_name = dmlsForget)]
 pub fn dmls_forget(group_id_json: &str) -> Result<(), JsError> {
-    api::forget(&mut registry(), group_id_json).map_err(js)
+    api::forget(&mut registry(), group_id_json).map_err(|error| js(&error))
 }

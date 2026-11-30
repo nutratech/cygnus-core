@@ -18,11 +18,11 @@
 use std::collections::BTreeSet;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-use cygnus_core::{Kind, Principal};
 use rezzy_json::{to_canonical_string, Object, Value};
 
 use crate::merge::{ExtremityId, MemberId, MergePlan};
 use crate::wire::{self, MemberKey, WireError};
+use crate::MemberIdentity;
 
 /// Largest canonical-JSON `content` this module will build.
 ///
@@ -178,10 +178,9 @@ fn finish(value: Value) -> Result<Value> {
 }
 
 fn require_user(key: &MemberKey) -> Result<()> {
-    match Principal::parse(&key.principal) {
-        Ok(principal) if principal.kind == Kind::User && !key.device_id.is_empty() => Ok(()),
-        _ => Err(ContentError::Malformed("member")),
-    }
+    MemberIdentity::new(&key.principal, &key.device_id)
+        .map(|_| ())
+        .map_err(|_| ContentError::Malformed("member"))
 }
 
 /// A reference to one commit extremity: `(mls_epoch, commit_id)` plus a DAG hint.
@@ -273,10 +272,10 @@ fn parse_refs(
     let mut out = Vec::new();
     for item in array(value, name)? {
         let reference = ExtremityRef::parse(item, require_event_id)?;
-        // Duplicate references to one `(epoch, commit_id)` collapse to one.
-        if seen.insert(reference.id) {
-            out.push(reference);
+        if !seen.insert(reference.id) {
+            return Err(ContentError::Malformed(name));
         }
+        out.push(reference);
     }
     if out.len() < min {
         return Err(ContentError::Malformed(name));
@@ -338,7 +337,10 @@ impl PlanSummary {
                 .iter()
                 .map(|item| {
                     let text = item.as_str().ok_or(ContentError::Malformed(name))?;
-                    MemberKey::parse(text).map_err(|_| ContentError::Malformed(name))
+                    let key = MemberKey::parse(text).map_err(|_| ContentError::Malformed(name))?;
+                    MemberIdentity::new(&key.principal, &key.device_id)
+                        .map_err(|_| ContentError::Malformed(name))?;
+                    Ok(key)
                 })
                 .collect::<Result<Vec<_>>>()?;
             Ok(normalize(keys))
@@ -1330,7 +1332,10 @@ mod tests {
         let other = ExtremityRef::new(ExtremityId::new(6, [0x01; 32]), "$x")
             .to_value()
             .unwrap();
-        let omits_base = Value::Array(vec![other.clone(), other.clone()]);
+        let other_two = ExtremityRef::new(ExtremityId::new(6, [0x02; 32]), "$y")
+            .to_value()
+            .unwrap();
+        let omits_base = Value::Array(vec![other, other_two]);
         assert_eq!(
             parse(&tampered(&good, set("resolves", omits_base))),
             Err(ContentError::Mismatch("resolves"))
@@ -1342,7 +1347,7 @@ mod tests {
         let duplicated = Value::Array(vec![base.clone(), base.clone()]);
         assert_eq!(
             parse(&tampered(&good, set("resolves", duplicated))),
-            Err(ContentError::Mismatch("resolves"))
+            Err(ContentError::Malformed("resolves"))
         );
         // An empty `resolves`.
         assert_eq!(
@@ -1385,6 +1390,8 @@ mod tests {
             "~server:DEV",
             &format!("{ALICE}:"),
             "@short:DEV",
+            &format!("{ALICE}:bad id"),
+            &format!("{ALICE}:{}", "D".repeat(256)),
         ] {
             assert_eq!(
                 parse(&with_adds(vec![Value::from(bad)])),

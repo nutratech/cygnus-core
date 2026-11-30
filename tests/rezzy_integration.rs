@@ -13,13 +13,19 @@ use cygnus_core::{
 use rezzy::{json, JsonValue as Value};
 use std::collections::BTreeMap;
 
-const CREATE_ID: &str = "$create";
-const MEMBER_ID: &str = "$member";
 const CREATOR: &str = "@creator";
 
+fn with_event_id(mut event: Value) -> Value {
+    let id = cygnus_core::envelope::event_id(&event).unwrap();
+    event
+        .as_object_mut()
+        .unwrap()
+        .insert("event_id".to_owned(), Value::from(id));
+    event
+}
+
 fn create_event() -> Value {
-    json!({
-        "event_id": CREATE_ID,
+    with_event_id(json!({
         "type": "m.room.create",
         "state_key": "",
         "sender": CREATOR,
@@ -32,25 +38,34 @@ fn create_event() -> Value {
             "room_version": "tk.nutra.cygnus.12",
             "creator_links": {"server": [], "user": []}
         }
-    })
+    }))
+}
+
+fn create_id() -> String {
+    create_event()["event_id"].as_str().unwrap().to_owned()
 }
 
 fn member_event() -> Value {
-    json!({
-        "event_id": MEMBER_ID,
+    let create_id = create_id();
+    with_event_id(json!({
         "type": "m.room.member",
         "state_key": CREATOR,
         "sender": CREATOR,
         "room_id": "!room",
         "depth": 1,
         "origin_server_ts": 2,
-        "prev_events": [CREATE_ID],
-        "auth_events": [CREATE_ID],
+        "prev_events": [create_id.clone()],
+        "auth_events": [create_id],
         "content": {"membership": "join", "custodian": "~server"}
-    })
+    }))
+}
+
+fn member_id() -> String {
+    member_event()["event_id"].as_str().unwrap().to_owned()
 }
 
 fn message_event(sender: &str, depth: u64) -> Value {
+    let member_id = member_id();
     json!({
         "event_id": format!("$message{depth}"),
         "type": "m.room.message",
@@ -58,31 +73,29 @@ fn message_event(sender: &str, depth: u64) -> Value {
         "room_id": "!room",
         "depth": depth,
         "origin_server_ts": 3,
-        "prev_events": [MEMBER_ID],
-        "auth_events": [MEMBER_ID],
+        "prev_events": [member_id.clone()],
+        "auth_events": [member_id],
         "content": {"msgtype": "m.text", "body": "hi"}
     })
 }
 
 fn room_state() -> RoomAuthState {
-    RoomAuthState::from_state_events([
-        (CREATE_ID.to_owned(), create_event()),
-        (MEMBER_ID.to_owned(), member_event()),
-    ])
-    .unwrap()
+    let create_id = create_id();
+    let member_id = member_id();
+    RoomAuthState::from_state_events([(create_id, create_event()), (member_id, member_event())])
+        .unwrap()
 }
 
 fn event_map() -> EventMap {
-    EventMap::from([
-        (
-            CREATE_ID.to_owned(),
-            adapter_event(&create_event()).unwrap(),
-        ),
-        (
-            MEMBER_ID.to_owned(),
-            adapter_event(&member_event()).unwrap(),
-        ),
-    ])
+    [create_event(), member_event()]
+        .into_iter()
+        .map(|event| {
+            let id = event["event_id"].as_str().unwrap().to_owned();
+            let mut adapted = adapter_event(&event).unwrap();
+            adapted.event_id.clone_from(&id);
+            (id, adapted)
+        })
+        .collect()
 }
 
 #[test]
@@ -121,7 +134,7 @@ fn non_member_message_fails_base_authorization() {
 fn missing_auth_event_citation_is_rejected() {
     let state = room_state();
     let mut events = event_map();
-    events.remove(MEMBER_ID);
+    events.remove(&member_id());
     let error = check_base_auth(&message_event(CREATOR, 2), &state, Some(&events)).unwrap_err();
     assert!(matches!(error, RezzyError::Auth(_)), "{error}");
 }
@@ -160,7 +173,7 @@ fn superseded_citation_is_rejected_by_base_auth() {
 #[test]
 fn create_in_auth_events_is_rejected_for_v12() {
     let mut message = message_event(CREATOR, 2);
-    message["auth_events"] = json!([CREATE_ID, MEMBER_ID]);
+    message["auth_events"] = json!([create_id(), member_id()]);
     let error = check_base_auth(&message, &room_state(), Some(&event_map())).unwrap_err();
     assert!(
         error.to_string().contains("m.room.create in auth_events"),
@@ -172,9 +185,11 @@ fn create_in_auth_events_is_rejected_for_v12() {
 fn duplicate_state_pairs_are_rejected() {
     let mut second = member_event();
     second["event_id"] = json!("$other-member");
+    let create = create_event();
+    let member = member_event();
     let error = RoomAuthState::from_state_events([
-        (CREATE_ID.to_owned(), create_event()),
-        (MEMBER_ID.to_owned(), member_event()),
+        (create_id(), create),
+        (member_id(), member),
         ("$other-member".to_owned(), second),
     ])
     .unwrap_err();
@@ -194,11 +209,8 @@ fn conflicting_pdus_with_the_same_state_event_id_are_rejected() {
     let first = member_event();
     let mut second = first.clone();
     second["content"]["custodian"] = json!("~other");
-    let error = RoomAuthState::from_state_events([
-        (MEMBER_ID.to_owned(), first),
-        (MEMBER_ID.to_owned(), second),
-    ])
-    .unwrap_err();
+    let error = RoomAuthState::from_state_events([(member_id(), first), (member_id(), second)])
+        .unwrap_err();
     assert!(matches!(error, RezzyError::Parse(_)), "{error}");
 }
 
@@ -404,11 +416,14 @@ fn combined_entry_point_rejects_a_seal_under_a_mismatched_event_id() {
     let context = AuthContext::default();
     let state = RoomAuthState::default();
     let events = EventMap::new();
-    // With its computed ID, the event reaches seal authorization.
-    assert!(matches!(
-        authorize_pdu(&seal, &seal_id, &context, &state, &events),
-        Err(RezzyError::Auth(_))
-    ));
+    // The computed-ID event is rejected before seal authorization because its
+    // selected room state lacks the dependencies a seal must cite.
+    assert_eq!(
+        authorize_pdu(&seal, &seal_id, &context, &state, &events).unwrap_err(),
+        RezzyError::Auth(
+            "seal requires current m.room.server_epoch for ~server in state".to_owned()
+        )
+    );
     let other_id = "$different-id";
     assert_eq!(
         authorize_pdu(&seal, other_id, &context, &state, &events).unwrap_err(),
@@ -423,9 +438,8 @@ fn combined_entry_point_rejects_a_seal_under_a_mismatched_event_id() {
 /// its Cygnus checks read, even when the caller's selected state contains them.
 #[test]
 fn seal_must_cite_the_state_its_checks_read() {
-    let state_event = |id: &str, event_type: &str, state_key: &str| {
-        json!({
-            "event_id": id,
+    let state_event = |event_type: &str, state_key: &str| {
+        with_event_id(json!({
             "type": event_type,
             "state_key": state_key,
             "sender": state_key,
@@ -435,21 +449,18 @@ fn seal_must_cite_the_state_its_checks_read() {
             "prev_events": [],
             "auth_events": [],
             "content": {}
-        })
+        }))
     };
+    let server = state_event("m.room.server_epoch", "~server");
+    let user = state_event("m.room.user_epoch", CREATOR);
+    let member = state_event("m.room.member", CREATOR);
+    let server_id = server["event_id"].as_str().unwrap().to_owned();
+    let user_id = user["event_id"].as_str().unwrap().to_owned();
+    let member_id = member["event_id"].as_str().unwrap().to_owned();
     let state = RoomAuthState::from_state_events([
-        (
-            "$server-epoch".to_owned(),
-            state_event("$server-epoch", "m.room.server_epoch", "~server"),
-        ),
-        (
-            "$user-epoch".to_owned(),
-            state_event("$user-epoch", "m.room.user_epoch", CREATOR),
-        ),
-        (
-            "$member".to_owned(),
-            state_event("$member", "m.room.member", CREATOR),
-        ),
+        (server_id, server),
+        (user_id, user),
+        (member_id, member),
     ])
     .unwrap();
     let seal = json!({
@@ -459,17 +470,7 @@ fn seal_must_cite_the_state_its_checks_read() {
         "content": {"sealed_height": 1},
         "auth_events": []
     });
-    let mut events = EventMap::new();
-    for (id, event_type, state_key) in [
-        ("$server-epoch", "m.room.server_epoch", "~server"),
-        ("$user-epoch", "m.room.user_epoch", CREATOR),
-    ] {
-        let event = state_event(id, event_type, state_key);
-        let mut adapted = adapter_event(&event).unwrap();
-        adapted.event_id = id.to_owned();
-        events.insert(id.to_owned(), adapted);
-    }
-    let error = validate_auth_event_citations(&seal, &state, &events).unwrap_err();
+    let error = validate_auth_event_citations(&seal, &state, &EventMap::new()).unwrap_err();
     assert!(
         matches!(error, RezzyError::Auth(_)),
         "uncited state must fail: {error}"
@@ -479,9 +480,8 @@ fn seal_must_cite_the_state_its_checks_read() {
 
 #[test]
 fn seal_requires_all_cited_state_to_be_present() {
-    let state_event = |id: &str, event_type: &str, state_key: &str| {
-        json!({
-            "event_id": id,
+    let state_event = |event_type: &str, state_key: &str| {
+        with_event_id(json!({
             "type": event_type,
             "state_key": state_key,
             "sender": state_key,
@@ -491,30 +491,32 @@ fn seal_requires_all_cited_state_to_be_present() {
             "prev_events": [],
             "auth_events": [],
             "content": {}
-        })
+        }))
     };
-    let server = state_event("$server-epoch", "m.room.server_epoch", "~server");
-    let user = state_event("$user-epoch", "m.room.user_epoch", CREATOR);
+    let server = state_event("m.room.server_epoch", "~server");
+    let user = state_event("m.room.user_epoch", CREATOR);
+    let server_id = server["event_id"].as_str().unwrap().to_owned();
+    let user_id = user["event_id"].as_str().unwrap().to_owned();
     let state = RoomAuthState::from_state_events([
-        ("$server-epoch".to_owned(), server.clone()),
-        ("$user-epoch".to_owned(), user.clone()),
+        (server_id.clone(), server.clone()),
+        (user_id.clone(), user.clone()),
         // The sender's membership is deliberately absent.
     ])
     .unwrap();
     let mut server_event = adapter_event(&server).unwrap();
-    server_event.event_id = "$server-epoch".to_owned();
+    server_event.event_id = server_id.clone();
     let mut user_event = adapter_event(&user).unwrap();
-    user_event.event_id = "$user-epoch".to_owned();
+    user_event.event_id = user_id.clone();
     let events = EventMap::from([
-        ("$server-epoch".to_owned(), server_event),
-        ("$user-epoch".to_owned(), user_event),
+        (server_id.clone(), server_event),
+        (user_id.clone(), user_event),
     ]);
     let seal = json!({
         "type": "m.room.server_seal",
         "sender": CREATOR,
         "state_key": "~server",
         "content": {"sealed_height": 1},
-        "auth_events": ["$server-epoch", "$user-epoch"]
+        "auth_events": [server_id, user_id]
     });
     let error = validate_auth_event_citations(&seal, &state, &events).unwrap_err();
     assert!(

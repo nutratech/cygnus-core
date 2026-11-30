@@ -45,6 +45,7 @@ fn bootstrap_identity() -> Identity {
     let accepted = verify_user_principal_response(
         &seed(0x21),
         &master_pub,
+        &B64.encode(custodian),
         &principal,
         vec![genesis.to_b64()],
     )

@@ -26,5 +26,6 @@ maintained here.
 `pid_known_gaps.json` is the expected-failure list (G1–G7). It is vendored so
 the harness can assert that known gaps stay gaps instead of silently passing.
 
-When updating the source commit, refresh all three files and the SHA-256
-column above in the same change.
+When updating the source commit, refresh all three PID vector files, the
+`provenance.json` manifest, the DMLS fixtures, and the reference-model files in
+the same change.

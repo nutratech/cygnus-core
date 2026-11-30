@@ -282,7 +282,9 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     let mut star: Option<usize> = None;
     let mut mark = 0;
     while ti < text.len() {
-        if pi < pattern.len() && (pattern[pi] == '?' || pattern[pi] == text[ti]) {
+        if pi < pattern.len()
+            && (pattern[pi] == '?' || (pattern[pi] != '*' && pattern[pi] == text[ti]))
+        {
             pi += 1;
             ti += 1;
         } else if pi < pattern.len() && pattern[pi] == '*' {
@@ -331,4 +333,15 @@ fn complete_server_branch(branch: &[Link], principal: &Principal) -> bool {
             && link.body.prev == parent.digest()
             && link.principal() == *principal
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glob_match;
+
+    #[test]
+    fn a_star_in_the_text_does_not_match_a_pattern_star_literally() {
+        assert!(glob_match("*.evil", "*a.evil"));
+        assert!(!glob_match("*.evil", "a.safe"));
+    }
 }

@@ -338,9 +338,16 @@ impl DmlsClient {
         let group = self.group.as_mut().ok_or(Error::NoGroup)?;
         let mut bytes = key_package;
         let key_package = KeyPackageIn::tls_deserialize(&mut bytes).map_err(mls)?;
+        if !bytes.is_empty() {
+            return Err(Error::Mls("trailing KeyPackage bytes".to_owned()));
+        }
         let key_package = key_package
             .validate(self.provider.crypto(), ProtocolVersion::Mls10)
             .map_err(mls)?;
+        let basic = BasicCredential::try_from(key_package.leaf_node().credential().clone())
+            .map_err(|_| Error::Identity("KeyPackage credential"))?;
+        MemberIdentity::from_credential_bytes(basic.identity())
+            .map_err(|_| Error::Identity("KeyPackage credential"))?;
 
         let (commit, welcome, _group_info) = group
             .add_members(&self.provider, &self.signer, &[key_package])

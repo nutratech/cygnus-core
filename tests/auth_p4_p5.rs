@@ -491,8 +491,8 @@ fn p4_ex_custodian_prefix_replay_and_relay() {
         room.context.insert_epoch(epoch);
     }
 
-    // 16/17: A cannot forge Alice's join or message without her device
-    // signature, even though A owns the current custodian key.
+    // 16/17: these attempts have no device certificate, so the authorization
+    // path rejects them before checking their signatures.
     let forged_join = finish(
         event(
             "m.room.member",
@@ -504,14 +504,20 @@ fn p4_ex_custodian_prefix_replay_and_relay() {
         1,
         &server_a_current,
     );
-    assert!(authorize_user_event(&forged_join, &room.context).is_err());
+    assert_eq!(
+        authorize_user_event(&forged_join, &room.context),
+        Err(Error::Authorization("missing device certificate"))
+    );
     let forged_message = finish(
         event("m.room.message", &alice, None, message_content("impostor")),
         &server_a,
         1,
         &server_a_current,
     );
-    assert!(authorize_user_event(&forged_message, &room.context).is_err());
+    assert_eq!(
+        authorize_user_event(&forged_message, &room.context),
+        Err(Error::Authorization("missing device certificate"))
+    );
 
     // 18: a non-member cannot relay Alice's newer link.
     let outsider = Principal {
@@ -585,10 +591,6 @@ fn p4_ex_custodian_prefix_replay_and_relay() {
         &room.context
     )
     .is_err());
-
-    // Keep the master key reachable so the fixture device is not optimized away
-    // if the assertions above change shape.
-    // The room still authorizes the ordinary event from the device owner.
 }
 
 #[test]
@@ -643,8 +645,8 @@ fn p5_retired_key_replay_and_relay() {
     );
     room.context.insert_epoch(a0_epoch);
 
-    // 24/25: the retired server key still cannot forge Mallory's device
-    // signature.
+    // 24/25: these attempts carry no device certificate and are rejected
+    // before signature verification.
     let forged_join = finish(
         event(
             "m.room.member",
@@ -656,14 +658,20 @@ fn p5_retired_key_replay_and_relay() {
         0,
         &server_a_retired,
     );
-    assert!(authorize_user_event(&forged_join, &room.context).is_err());
+    assert_eq!(
+        authorize_user_event(&forged_join, &room.context),
+        Err(Error::Authorization("missing device certificate"))
+    );
     let forged_message = finish(
         event("m.room.message", &mallory, None, message_content("spoof")),
         &server_a,
         0,
         &server_a_retired,
     );
-    assert!(authorize_user_event(&forged_message, &room.context).is_err());
+    assert_eq!(
+        authorize_user_event(&forged_message, &room.context),
+        Err(Error::Authorization("missing device certificate"))
+    );
 
     // 26: Bob's server relays A's newer link.
     let relay = finish(

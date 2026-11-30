@@ -47,6 +47,9 @@ pub enum EngineError {
     /// The bytes were not the MLS message type expected here.
     #[error("bad_argument: unexpected_message")]
     UnexpectedMessage,
+    /// No local key package matches the Welcome.
+    #[error("wrong_key_package: no matching key package")]
+    NoMatchingKeyPackage,
 }
 
 impl EngineError {
@@ -59,6 +62,7 @@ impl EngineError {
             Self::Registry(error) => error.code(),
             Self::Mls(_) => "crypto",
             Self::MissingState(_) => "missing_state",
+            Self::NoMatchingKeyPackage => "wrong_key_package",
         }
     }
 }
@@ -310,7 +314,13 @@ pub fn join_welcome(
     let config = MlsGroupJoinConfig::builder()
         .use_ratchet_tree_extension(true)
         .build();
-    let staged = StagedWelcome::new_from_welcome(&provider, &config, welcome, None).map_err(mls)?;
+    let staged =
+        StagedWelcome::new_from_welcome(&provider, &config, welcome, None).map_err(|error| {
+            match error {
+                WelcomeError::NoMatchingKeyPackage => EngineError::NoMatchingKeyPackage,
+                other => mls(other),
+            }
+        })?;
     let group = staged.into_group(&provider).map_err(mls)?;
     if group_id_of(&group)? != *group_id {
         return Err(EngineError::BadArgument("group_id"));
@@ -1204,11 +1214,12 @@ pub fn apply_merge(
 /// The sender must be the `joiner`, and `target` must be a held state at epoch
 /// `target.mls_epoch` whose event is a known ancestor. The Commit must carry no
 /// proposals at all: a Remove is how `OpenMLS` silently resyncs a same-identity
-/// join, so refusing every Remove enforces "no live leaf". The joiner must not
-/// hold a leaf in the target state, the merged group must contain exactly one
-/// more leaf, the joiner's, and `group_info` must be the joiner's signed
-/// `GroupInfo` for this exact resulting state. The new state replaces `target` as
-/// the tip.
+/// join, so refusing every Remove enforces "no live leaf". The joiner's leaf
+/// must have a signature key certified for its claimed identity by an active
+/// device root in `registry`. The joiner must not hold a leaf in the target
+/// state, the merged group must contain exactly one more leaf, the joiner's,
+/// and `group_info` must be the joiner's signed `GroupInfo` for this exact
+/// resulting state. The new state replaces `target` as the tip.
 ///
 /// # Errors
 ///
@@ -1219,6 +1230,7 @@ pub fn apply_external_commit(
     entry: &mut GroupEntry,
     content: &Value,
     ctx: &ApplyCtx,
+    registry: &DeviceRootRegistry,
 ) -> Result<ApplyOutcome, EngineError> {
     let group_id = entry.group_id();
     let parsed = match ExternalCommitContent::parse(content, &ctx.sender, &group_id) {
@@ -1288,6 +1300,13 @@ pub fn apply_external_commit(
         let path = staged
             .update_path_leaf_node()
             .ok_or(RegistryError::Rejected("mismatch:joiner"))?;
+        let identity = crate::branch_meta::identity_of_leaf(path)
+            .map_err(|_| RegistryError::Rejected("uncertified:leaf"))?;
+        let (_, reduced) = crate::branch_meta::reduced_leaf(&identity, path, &group_id)
+            .map_err(|_| RegistryError::Rejected("uncertified:leaf"))?;
+        if !registry.is_active(&reduced) {
+            return Err(RegistryError::Rejected("uncertified:leaf"));
+        }
         let key = OpenMlsSignaturePublicKey::from_signature_key(
             path.signature_key().clone(),
             group.ciphersuite().signature_algorithm(),
@@ -1462,11 +1481,14 @@ fn apply_event(
                 .chain(updates.iter())
                 .chain(update_path.as_ref());
             for leaf in installed {
-                let certified = crate::branch_meta::identity_of_leaf(leaf).is_ok_and(|identity| {
-                    let (_, reduced) = crate::branch_meta::reduced_leaf(&identity, leaf, &group_id);
-                    registry.is_active(&reduced)
-                });
-                if !certified {
+                let Ok(identity) = crate::branch_meta::identity_of_leaf(leaf) else {
+                    return Err(RegistryError::Rejected("uncertified:leaf"));
+                };
+                let Ok((_, reduced)) = crate::branch_meta::reduced_leaf(&identity, leaf, &group_id)
+                else {
+                    return Err(RegistryError::Rejected("uncertified:leaf"));
+                };
+                if !registry.is_active(&reduced) {
                     return Err(RegistryError::Rejected("uncertified:leaf"));
                 }
             }
@@ -1536,6 +1558,11 @@ pub fn plan_merge(
     let group_id = entry.group_id();
     let mut held: BTreeMap<ExtremityId, Branch> = BTreeMap::new();
     for (commit_id, branch) in entry.branches() {
+        if branch.meta().is_empty() {
+            return Err(EngineError::Mls(
+                "held branch is missing DMLS metadata".to_owned(),
+            ));
+        }
         let meta =
             BranchMeta::decode(branch.meta()).map_err(|e| EngineError::Mls(e.to_string()))?;
         held.insert(
@@ -2263,6 +2290,20 @@ mod tests {
     }
 
     #[test]
+    fn plan_merge_rejects_a_held_branch_with_missing_metadata() {
+        let (_alice, _bob, mut entry, _b, tip) = three_member_group();
+        entry
+            .branch_mut(&tip.id.commit_id)
+            .unwrap()
+            .set_meta(Vec::new());
+
+        assert!(matches!(
+            plan_merge(&entry, &[tip.id.commit_id], &DeviceRootRegistry::default()),
+            Err(EngineError::Mls(message)) if message == "held branch is missing DMLS metadata"
+        ));
+    }
+
+    #[test]
     fn plan_merge_accepts_certified_members_and_removes_revoked_ones() {
         let (alice, _bob, mut a, _b, tip) = three_member_group();
         let users = [
@@ -2739,16 +2780,23 @@ mod tests {
             device_id: "DAVE1".to_owned(),
         };
         let dave = signer(&dave_key.principal, "DAVE1", 4);
+        let registry = device_registry(&[(&dave_key.principal, 4, "DAVE1"), (BOB, 22, "BOB1")]);
         let (_, out) = external_commit(&dave, &group_id, &target, &info).unwrap();
 
         let before = b.export();
         let other = alice.member_key();
         assert!(matches!(
-            apply_external_commit(&mut b, &out.content, &ctx(&other, &["$s"])).unwrap(),
+            apply_external_commit(&mut b, &out.content, &ctx(&other, &["$s"]), &registry).unwrap(),
             ApplyOutcome::Rejected("mismatch")
         ));
         assert!(matches!(
-            apply_external_commit(&mut b, &out.content, &ctx(&dave_key, &["$second"])).unwrap(),
+            apply_external_commit(
+                &mut b,
+                &out.content,
+                &ctx(&dave_key, &["$second"]),
+                &registry
+            )
+            .unwrap(),
             ApplyOutcome::Deferred("unheld_ancestor")
         ));
         assert_eq!(b.export(), before);
@@ -2764,12 +2812,14 @@ mod tests {
             Value::from(crate::content::b64_encode(&other_info)),
         );
         assert!(matches!(
-            apply_external_commit(&mut b, &wrong_info, &ctx(&dave_key, &["$s"])).unwrap(),
+            apply_external_commit(&mut b, &wrong_info, &ctx(&dave_key, &["$s"]), &registry)
+                .unwrap(),
             ApplyOutcome::Rejected("mismatch:group_info")
         ));
         assert_eq!(b.export(), before);
 
-        let applied = apply_external_commit(&mut b, &out.content, &ctx(&dave_key, &["$s"]));
+        let applied =
+            apply_external_commit(&mut b, &out.content, &ctx(&dave_key, &["$s"]), &registry);
         assert!(matches!(
             applied.unwrap(),
             ApplyOutcome::Applied(summary) if summary == out.summary
@@ -2779,7 +2829,8 @@ mod tests {
         assert!(meta.external_joiners.contains(&dave_id));
         assert_eq!(meta.members.len(), 4);
         assert!(matches!(
-            apply_external_commit(&mut b, &out.content, &ctx(&dave_key, &["$s"])).unwrap(),
+            apply_external_commit(&mut b, &out.content, &ctx(&dave_key, &["$s"]), &registry)
+                .unwrap(),
             ApplyOutcome::Applied(_)
         ));
 
@@ -2828,7 +2879,7 @@ mod tests {
         .unwrap();
         let before = a.export();
         assert!(matches!(
-            apply_external_commit(&mut a, &forged, &ctx(&bob_key, &["$s"])).unwrap(),
+            apply_external_commit(&mut a, &forged, &ctx(&bob_key, &["$s"]), &registry).unwrap(),
             ApplyOutcome::Rejected("joiner_has_leaf")
         ));
         assert_eq!(a.export(), before);

@@ -16,7 +16,8 @@ const MAX_ENTRIES: usize = 4_096;
 ///
 /// # Errors
 ///
-/// Returns `bad_argument` for malformed, oversized, duplicate, or invalid data.
+/// Returns an internal `registry_*` code for malformed, oversized, duplicate,
+/// or invalid data; [`crate::api`] maps these to `bad_argument`.
 pub fn parse_registry_json(input: &str) -> Result<DeviceRootRegistry, &'static str> {
     if input.len() > MAX_BYTES {
         return Err("registry_too_large");
@@ -42,14 +43,11 @@ pub fn parse_registry_json(input: &str) -> Result<DeviceRootRegistry, &'static s
     }
 
     let mut master_keys = Vec::with_capacity(masters.len());
-    let mut principals = BTreeSet::new();
     let mut previous: Option<String> = None;
     for item in masters {
         let principal = string(item, "principal")?;
         require_principal(principal)?;
-        if previous.as_deref().is_some_and(|prev| prev >= principal)
-            || !principals.insert(principal.to_owned())
-        {
+        if previous.as_deref().is_some_and(|prev| prev >= principal) {
             return Err("registry_master_order");
         }
         previous = Some(principal.to_owned());
@@ -107,20 +105,41 @@ pub fn parse_registry_json(input: &str) -> Result<DeviceRootRegistry, &'static s
     Ok(registry)
 }
 
+/// A stable field-error code that keeps the internal `registry_` prefix.
+fn field_error(name: &'static str) -> &'static str {
+    match name {
+        "masterKeys" => "registry_master_keys",
+        "principal" => "registry_principal",
+        "key" => "registry_key",
+        "userEpochHeight" => "registry_user_epoch_height",
+        "generation" => "registry_generation",
+        "selfSigningKey" => "registry_self_signing_key",
+        "certificate" => "registry_certificate",
+        "revoked" => "registry_revoked",
+        _ => "registry_field",
+    }
+}
+
 fn array<'a>(value: &'a Value, name: &'static str) -> Result<&'a [Value], &'static str> {
     value
         .get(name)
         .and_then(Value::as_array)
         .map(Vec::as_slice)
-        .ok_or(name)
+        .ok_or_else(|| field_error(name))
 }
 
 fn string<'a>(value: &'a Value, name: &'static str) -> Result<&'a str, &'static str> {
-    value.get(name).and_then(Value::as_str).ok_or(name)
+    value
+        .get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| field_error(name))
 }
 
 fn uint(value: &Value, name: &'static str) -> Result<u64, &'static str> {
-    value.get(name).and_then(Value::as_u64).ok_or(name)
+    value
+        .get(name)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| field_error(name))
 }
 
 fn decode32(value: &str) -> Result<[u8; 32], &'static str> {

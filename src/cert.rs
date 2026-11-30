@@ -26,7 +26,8 @@ impl DeviceCertificate {
     ///
     /// # Errors
     /// Returns [`Error::Certificate`] for malformed fields or invalid chain
-    /// signatures, and [`Error::Principal`] for a non-user principal.
+    /// signatures, [`Error::Principal`] for a non-user principal, and
+    /// [`Error::Base64`] when the principal text has invalid base64url.
     pub fn parse_and_verify(
         value: &Value,
         sender: &str,
@@ -256,7 +257,7 @@ mod tests {
             root: [0x44; 32],
         }
         .to_id();
-        for bad in ["", "has space", "dévice"] {
+        for bad in ["", "has space", "dévice", &"x".repeat(256)] {
             assert_eq!(
                 DeviceCertificate::issue(&user, &key, &key, bad, &key),
                 Err(Error::Certificate("invalid device_id"))

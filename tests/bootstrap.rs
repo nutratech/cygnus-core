@@ -101,15 +101,30 @@ fn principal_request_contains_only_public_key_and_commitment_and_verifies_respon
     let genesis =
         user_genesis(&rotation_key, [0x11; 32], master, "@alice:chat.example.org").unwrap();
     let principal = genesis.principal().to_id();
-    let returned =
-        verify_user_principal_response(&rotation_key, &master, &principal, &[genesis.to_b64()])
-            .unwrap();
+    let returned = verify_user_principal_response(
+        &rotation_key,
+        &master,
+        &[0x11; 32],
+        &principal,
+        &[genesis.to_b64()],
+    )
+    .unwrap();
     assert_eq!(returned, genesis);
+
+    assert!(verify_user_principal_response(
+        &rotation_key,
+        &master,
+        &[0x12; 32],
+        &principal,
+        &[genesis.to_b64()]
+    )
+    .is_err());
 
     let other_master = <[u8; 32]>::from(key(0x30).verification_key());
     assert!(verify_user_principal_response(
         &rotation_key,
         &other_master,
+        &[0x11; 32],
         &principal,
         &[genesis.to_b64()]
     )
@@ -117,6 +132,7 @@ fn principal_request_contains_only_public_key_and_commitment_and_verifies_respon
     assert!(verify_user_principal_response(
         &rotation(0x22),
         &master,
+        &[0x11; 32],
         &principal,
         &[genesis.to_b64()]
     )
@@ -124,6 +140,7 @@ fn principal_request_contains_only_public_key_and_commitment_and_verifies_respon
     assert!(verify_user_principal_response(
         &rotation_key,
         &master,
+        &[0x11; 32],
         "@AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         &[genesis.to_b64()]
     )
@@ -218,6 +235,26 @@ fn successor_rejects_a_key_that_does_not_match_the_parent_commitment() {
     )
     .unwrap_err();
     assert_eq!(error, Error::Commitment);
+}
+
+#[test]
+fn successor_rejects_reusing_the_revealed_rotation_key() {
+    let custodian = [0x11; 32];
+    let master = <[u8; 32]>::from(key(0x2F).verification_key());
+    let current = rotation(0x21);
+    let genesis = user_genesis(&current, custodian, master, "@alice:chat.example.org").unwrap();
+    assert_eq!(
+        user_successor(
+            &genesis,
+            &current,
+            &current,
+            custodian,
+            master,
+            "@alice:chat.example.org",
+        )
+        .unwrap_err(),
+        Error::Successor("next rotation key must be distinct")
+    );
 }
 
 #[test]

@@ -338,8 +338,9 @@ pub struct ActiveAncestor {
 
 /// A structurally and cryptographically verified identity epoch.
 ///
-/// Fields are private: values come only from [`VerifiedEpoch::active`] and
-/// [`VerifiedEpoch::burned`], so a caller cannot fabricate a verified chain.
+/// Fields are private: in production builds values come only from
+/// [`VerifiedEpoch::active`] and [`VerifiedEpoch::burned`]. The
+/// `test-support` feature exposes an unchecked constructor for tests.
 #[derive(Debug, Clone)]
 pub struct VerifiedEpoch {
     event_id: String,

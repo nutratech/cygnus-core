@@ -112,7 +112,12 @@ fn authorizes_user_move_new_server_introduction_rebind_and_message() {
 
     let mut acl_denied = context.clone();
     acl_denied.server_acl.as_mut().unwrap().deny = vec![old_custodian_id];
-    assert!(authorize_user_event(pdu(&events, 10), &acl_denied).is_err());
+    assert_eq!(
+        authorize_user_event(pdu(&events, 10), &acl_denied),
+        Err(Error::Authorization(
+            "rebinding denied by the previous custodian ACL"
+        ))
+    );
     acl_denied.join_rule = Some("public".to_owned());
     authorize_user_event(pdu(&events, 10), &acl_denied).unwrap();
 

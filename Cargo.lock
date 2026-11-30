@@ -336,6 +336,7 @@ dependencies = [
  "rezzy",
  "rezzy-json",
  "sha2 0.11.1",
+ "zeroize",
 ]
 
 [[package]]

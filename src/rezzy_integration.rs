@@ -83,9 +83,19 @@ impl RoomAuthState {
         let mut state = RoomState::new();
         let mut originals: BTreeMap<(String, String), Value> = BTreeMap::new();
         for (event_id, event) in events {
-            let Some(state_key) = event.get("state_key").and_then(Value::as_str) else {
+            let Some(state_key_value) = event.get("state_key") else {
                 continue;
             };
+            let state_key = state_key_value.as_str().ok_or_else(|| {
+                RezzyError::Parse("state_key must be a string when present".to_owned())
+            })?;
+            let computed_id = crate::envelope::event_id(&event)
+                .map_err(|error| RezzyError::Parse(format!("cannot hash state event: {error}")))?;
+            if computed_id != event_id {
+                return Err(RezzyError::Parse(format!(
+                    "state event ID {event_id} does not match its reference hash {computed_id}"
+                )));
+            }
             let event_type = event
                 .get("type")
                 .and_then(Value::as_str)

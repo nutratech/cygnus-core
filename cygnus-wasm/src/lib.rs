@@ -77,8 +77,8 @@ pub fn parse_principal(id: &str) -> Result<String, JsError> {
 #[wasm_bindgen(js_name = verifyChain)]
 pub fn verify_chain(links: Vec<String>) -> Result<String, JsError> {
     let parsed = links
-        .iter()
-        .map(|l| Link::from_b64(l))
+        .into_iter()
+        .map(|link| Link::from_b64(&link))
         .collect::<Result<Vec<_>, _>>()
         .map_err(err)?;
     let (genesis, rest) = parsed
@@ -180,18 +180,21 @@ pub fn rotation_commitment(rotation_seed: &str) -> Result<String, JsError> {
 /// seed and master key the client sent, and return the genesis link.
 ///
 /// # Errors
-/// Throws if the principal, link count, master key or commitment does not
-/// match the request.
+/// Throws if the principal, link count, custodian, master key or commitment
+/// does not match the request.
 #[wasm_bindgen(js_name = verifyUserPrincipalResponse)]
 pub fn verify_user_principal_response(
     rotation_seed: &str,
     master_pub: &str,
+    expected_custodian: &str,
     principal: &str,
     links: Vec<String>,
 ) -> Result<String, JsError> {
+    let links = links.into_boxed_slice();
     let link = bootstrap::verify_user_principal_response(
         &rotation_key(rotation_seed)?,
         &key(master_pub)?,
+        &key(expected_custodian)?,
         principal,
         &links,
     )

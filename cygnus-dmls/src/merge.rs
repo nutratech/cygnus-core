@@ -490,6 +490,11 @@ pub fn plan_merge(
             }
             evicted_members.insert(member_id.clone());
             if base_members.contains_key(member_id) {
+                if base.external_joiners.contains(member_id)
+                    || base_members[member_id].origin == LeafOrigin::ExternalCommit
+                {
+                    orphaned.insert(member_id.clone());
+                }
                 merged.remove(member_id);
                 remove_ops.insert(member_id.clone());
                 required_self_updates.remove(member_id);
@@ -1010,6 +1015,20 @@ mod tests {
         let result = plan(&[&removal_base, &rejoin(2)]).unwrap();
         assert!(!result.members.contains_key(&alice));
         assert!(result.removes.is_empty());
+        assert_eq!(result.orphaned_external_joiners, vec![alice.clone()]);
+
+        let external_base = branch(
+            4,
+            1,
+            [(
+                alice.clone(),
+                LeafRecord::new(external).with_origin(LeafOrigin::ExternalCommit),
+            )],
+        )
+        .with_external_joiners([alice.clone()]);
+        let removal = branch(4, 2, []).with_removed(removed());
+        let result = plan(&[&external_base, &removal]).unwrap();
+        assert!(!result.members.contains_key(&alice));
         assert_eq!(result.orphaned_external_joiners, vec![alice]);
     }
 

@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use openmls::prelude::tls_codec::Serialize;
 use openmls::prelude::*;
 use openmls::treesync::LeafNodeSource;
 
@@ -132,7 +133,7 @@ impl BranchMeta {
 
         // Every Commit rotates its sender's own leaf through the UpdatePath.
         if let Some(own_leaf) = group.own_leaf_node() {
-            self.replace_update(group, group_id, epoch, signer, own_leaf);
+            self.replace_update(group, group_id, epoch, signer, own_leaf)?;
         }
         Ok(())
     }
@@ -155,7 +156,7 @@ impl BranchMeta {
         }
         for leaf in updates {
             let identity = identity_of_leaf(leaf)?;
-            self.replace_update(group, group_id, epoch, &identity, leaf);
+            self.replace_update(group, group_id, epoch, &identity, leaf)?;
         }
         for removed in removes {
             let target = self
@@ -170,7 +171,7 @@ impl BranchMeta {
             }
         }
         if let Some(leaf) = update_path {
-            self.replace_update(group, group_id, epoch, sender, leaf);
+            self.replace_update(group, group_id, epoch, sender, leaf)?;
         }
         Ok(())
     }
@@ -233,7 +234,7 @@ impl BranchMeta {
         let index = group
             .member_leaf_index(leaf.credential())
             .map(|index| index.usize());
-        let (member_id, mut reduced) = reduced_leaf(&identity, leaf, group_id);
+        let (member_id, mut reduced) = reduced_leaf(&identity, leaf, group_id)?;
         reduced.source = LeafSource::KeyPackage;
         self.removed.remove(&member_id);
         self.members.insert(
@@ -252,20 +253,25 @@ impl BranchMeta {
         epoch: u64,
         identity: &MemberKey,
         leaf: &LeafNode,
-    ) {
+    ) -> Result<(), MergeError> {
         let member_id = member_id_from_key(identity);
+        let origin = self
+            .members
+            .get(&member_id)
+            .map_or(LeafOrigin::Member, |record| record.origin);
         let index = group
             .member_leaf_index(leaf.credential())
             .map(|index| index.usize());
-        let (_, mut reduced) = reduced_leaf(identity, leaf, group_id);
+        let (_, mut reduced) = reduced_leaf(identity, leaf, group_id)?;
         reduced.generation = epoch;
         reduced.source = LeafSource::Update;
         self.members.insert(
             member_id,
             LeafRecord::new(reduced)
-                .with_origin(LeafOrigin::Member)
+                .with_origin(origin)
                 .with_leaf_index_opt(index),
         );
+        Ok(())
     }
 
     /// Serialize with a version tag and explicit lengths.
@@ -291,11 +297,12 @@ impl BranchMeta {
     ///
     /// # Errors
     ///
-    /// Returns [`MergeError::Invalid`] for a bad version, truncation, a stale
-    /// count, or trailing bytes.
+    /// Returns [`MergeError::Invalid`] for an empty blob, a bad version,
+    /// truncation, a stale count, or trailing bytes. A branch must never be
+    /// planned from missing metadata as if it had no members.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, MergeError> {
         if bytes.is_empty() {
-            return Ok(Self::default());
+            return Err(MergeError::Invalid("empty branch metadata"));
         }
         cygnus_log::trace!(len = bytes.len(), "decode branch metadata");
         let mut r = Reader { buf: bytes };
@@ -372,15 +379,16 @@ pub(crate) fn reduced_leaf(
     identity: &MemberKey,
     leaf: &LeafNode,
     group_id: &[u8; 32],
-) -> (MemberId, ReducedLeaf) {
-    (
+) -> Result<(MemberId, ReducedLeaf), MergeError> {
+    let encryption_key = leaf
+        .encryption_key()
+        .tls_serialize_detached()
+        .map_err(|_| MergeError::Invalid("leaf encryption key serialization"))?;
+    Ok((
         member_id_from_key(identity),
         ReducedLeaf {
             identity: format!("{}:{}", identity.principal, identity.device_id).into_bytes(),
-            // OpenMLS does not expose these bytes publicly and the merge model
-            // does not read them; identity, keys, generation and source decide
-            // every check.
-            encryption_key: Vec::new(),
+            encryption_key,
             parent_hash: leaf.parent_hash().unwrap_or_default().to_vec(),
             source: source_of(leaf.leaf_node_source()),
             generation: 0,
@@ -388,7 +396,7 @@ pub(crate) fn reduced_leaf(
             signature_key: leaf.signature_key().as_slice().to_vec(),
             signature: Vec::new(),
         },
-    )
+    ))
 }
 
 fn source_of(source: &LeafNodeSource) -> LeafSource {
@@ -648,14 +656,14 @@ mod tests {
     }
 
     #[test]
-    fn empty_metadata_is_the_default() {
-        assert_eq!(BranchMeta::decode(&[]).unwrap(), BranchMeta::default());
+    fn empty_metadata_is_rejected() {
+        assert!(BranchMeta::decode(&[]).is_err());
     }
 
     #[test]
     fn corrupt_metadata_is_rejected_without_panicking() {
         let encoded = BranchMeta::default().encode();
-        assert!(BranchMeta::decode(&[]).is_ok());
+        assert!(BranchMeta::decode(&[]).is_err());
         for cut in 1..encoded.len() {
             assert!(BranchMeta::decode(&encoded[..cut]).is_err());
         }

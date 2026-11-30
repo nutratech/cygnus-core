@@ -580,6 +580,7 @@ pub fn external_commit(
     room_id: &str,
     target_json: &str,
     source_content_json: &str,
+    registry_json: &str,
 ) -> ApiResult {
     let signer = signer(identity_from_json(identity_json)?, seed_b64)?;
     let group_id = wire::group_id(room_id);
@@ -607,7 +608,18 @@ pub fn external_commit(
             detail: "group_info content is not the target extremity".to_owned(),
         });
     }
+    let roots = registry_from(registry_json)?;
     let (branch, out) = engine::external_commit(&signer, &group_id, &target, &group_info)?;
+    let leaf = branch
+        .group()
+        .own_leaf_node()
+        .ok_or_else(|| bad("own_leaf"))?;
+    let identity = crate::branch_meta::identity_of_leaf(leaf).map_err(|_| bad("credential"))?;
+    let (_, reduced) = crate::branch_meta::reduced_leaf(&identity, leaf, &group_id)
+        .map_err(|_| bad("credential"))?;
+    if !roots.is_active(&reduced) {
+        return reason("rejected", "uncertified:leaf");
+    }
     install_root(registry, group_id, out.commit_id, branch)?;
     let mut fields = vec![
         ("eventType", Value::from(wire::EXTERNAL_COMMIT_EVENT)),
@@ -641,9 +653,10 @@ fn apply_ctx(ctx_json: &str) -> ApiResult<ApplyCtx> {
 }
 
 /// `dmlsApplyCommit`: routes by `event_type`; `registry_json` is required for
-/// `m.dmls.merge`. For `m.dmls.commit` it is optional for commits without Adds;
-/// a commit containing an Add is rejected unless the registry certifies its
-/// installed leaves.
+/// `m.dmls.merge` and `m.dmls.external_commit`, since both install leaves that
+/// must be certified. For `m.dmls.commit` it is optional for commits without
+/// Adds; a commit containing an Add is rejected unless the registry certifies
+/// its installed leaves.
 ///
 /// # Errors
 ///
@@ -675,7 +688,11 @@ pub fn apply_commit(
             let roots = registry_from(json)?;
             engine::apply_merge(entry, event_type, &content, &ctx, &roots)
         }
-        wire::EXTERNAL_COMMIT_EVENT => engine::apply_external_commit(entry, &content, &ctx),
+        wire::EXTERNAL_COMMIT_EVENT => {
+            let json = registry_json.ok_or_else(|| bad("registry_required"))?;
+            let roots = registry_from(json)?;
+            engine::apply_external_commit(entry, &content, &ctx, &roots)
+        }
         _ => return Err(bad("event_type")),
     };
     let count = Value::from(entry.extremity_count() as u64);
@@ -741,9 +758,7 @@ pub fn join_welcome(
             fields.extend(summary_fields(&summary));
             text(&obj(fields))
         }
-        Err(EngineError::Mls(detail)) if detail.contains("NoMatchingKeyPackage") => {
-            status("wrong_key_package", vec![])
-        }
+        Err(EngineError::NoMatchingKeyPackage) => status("wrong_key_package", vec![]),
         Err(error) if is_thrown(error.code()) => Err(from_engine(&error)),
         Err(error) => reason("rejected", error.code()),
     }
@@ -993,6 +1008,30 @@ mod tests {
 
     fn seed(byte: u8) -> String {
         B64.encode([byte; 32])
+    }
+
+    fn certified_registry(byte: u8, device: &str, device_seed: u8) -> String {
+        let master = ed25519_zebra::SigningKey::from([byte.wrapping_add(10); 32]);
+        let self_signing = ed25519_zebra::SigningKey::from([byte.wrapping_add(20); 32]);
+        let device_key = ed25519_zebra::SigningKey::from([device_seed; 32]);
+        let user = principal(byte);
+        let certificate = cygnus_core::cert::DeviceCertificate::issue(
+            &user,
+            &master,
+            &self_signing,
+            device,
+            &device_key,
+        )
+        .unwrap();
+        let encode_key =
+            |key: &ed25519_zebra::SigningKey| B64.encode(<[u8; 32]>::from(key.verification_key()));
+        let text = format!(
+            r#"{{"masterKeys":[{{"principal":"{user}","key":"{}"}}],"roots":[{{"principal":"{user}","userEpochHeight":1,"generation":1,"selfSigningKey":"{}"}}],"certificates":[{{"principal":"{user}","certificate":{}}}],"revoked":[]}}"#,
+            encode_key(&master),
+            encode_key(&self_signing),
+            to_canonical_string(&certificate).unwrap(),
+        );
+        to_canonical_string(&Value::parse_strict(&text).unwrap()).unwrap()
     }
 
     fn json(text: &str) -> Value {
@@ -1277,10 +1316,10 @@ mod tests {
     }
 
     #[test]
-    fn external_commit_is_applied_by_event_type_without_a_registry() {
+    fn external_commit_is_applied_by_event_type_with_a_certified_registry() {
         let (mut alice, mut bob, group, c1) = alice_and_bob();
-        // Source: alice's commit content at epoch 1. Rebuild it by committing a
-        // self-update whose GroupInfo carol uses as the target.
+        // Source: Alice's self-update Commit, which produces epoch 2 and the
+        // GroupInfo Carol uses as the target.
         let base = reference(1, &c1, "$c1");
         let out = json(
             &commit(
@@ -1304,6 +1343,21 @@ mod tests {
         )
         .unwrap();
         let target = reference(2, &s(&out, "commitId"), "$c2");
+        let mut uncertified = Registry::new();
+        let rejected = json(
+            &external_commit(
+                &mut uncertified,
+                &identity(3, "C1"),
+                &seed(3),
+                ROOM,
+                &target,
+                &compact(source),
+                &certified_registry(3, "C1", 4),
+            )
+            .unwrap(),
+        );
+        assert_eq!(s(&rejected, "status"), "rejected");
+        assert!(!has_group(&uncertified, &B64.encode(wire::group_id(ROOM))).unwrap());
         let mut carol = Registry::new();
         let joined = json(
             &external_commit(
@@ -1313,6 +1367,7 @@ mod tests {
                 ROOM,
                 &target,
                 &compact(source),
+                &certified_registry(3, "C1", 3),
             )
             .unwrap(),
         );
@@ -1327,13 +1382,15 @@ mod tests {
                 &seed(3),
                 ROOM,
                 &wrong,
-                &compact(source)
+                &compact(source),
+                &certified_registry(3, "C1", 3),
             )
             .unwrap_err()
             .code,
             "mismatch"
         );
         let carol_sender = format!("{}:C1", principal(3));
+        let carol_registry = certified_registry(3, "C1", 3);
         let applied = json(
             &apply_commit(
                 &mut bob,
@@ -1341,7 +1398,7 @@ mod tests {
                 wire::EXTERNAL_COMMIT_EVENT,
                 &compact(joined.get("content").unwrap()),
                 &ctx(&carol_sender, &["$c2"]),
-                None,
+                Some(&carol_registry),
             )
             .unwrap(),
         );

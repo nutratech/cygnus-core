@@ -21,12 +21,19 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use ed25519_zebra::SigningKey;
 use rand_core::CryptoRng;
 use rezzy_json::{Object, Value};
+use zeroize::Zeroize;
 
 /// A private rotation key the client keeps until it signs the next link.
 ///
 /// The custodian receives only `BLAKE3(ROT_TAG ‖ public_key)`.
 pub struct RotationKey {
     key: SigningKey,
+}
+
+impl Drop for RotationKey {
+    fn drop(&mut self) {
+        self.key.zeroize();
+    }
 }
 
 /// JSON request body for `POST /_matrix/client/unstable/tk.nutra.cygnus/principal`.
@@ -110,28 +117,40 @@ impl RotationKey {
 ///
 /// # Errors
 /// Returns an error for malformed IDs/links, extra links, or any mismatch with
-/// the requested master key or commitment.
-pub fn verify_user_principal_response(
+/// the requested custodian, master key or commitment.
+pub fn verify_user_principal_response<I, S>(
     rotation: &RotationKey,
     master_key: &[u8; 32],
+    expected_custodian: &[u8; 32],
     principal_id: &str,
-    links: &[String],
-) -> Result<Link, Error> {
+    links: I,
+) -> Result<Link, Error>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
     let principal = Principal::parse(principal_id)?;
     if principal.kind != Kind::User || principal.to_id() != principal_id {
         return Err(Error::Bootstrap("principal is not a canonical user ID"));
     }
-    let [link_b64] = links else {
+    let mut links = links.into_iter();
+    let Some(link_b64) = links.next() else {
         return Err(Error::Bootstrap(
             "response must contain exactly one genesis link",
         ));
     };
-    let link = Link::from_b64(link_b64)?;
+    if links.next().is_some() {
+        return Err(Error::Bootstrap(
+            "response must contain exactly one genesis link",
+        ));
+    }
+    let link = Link::from_b64(link_b64.as_ref())?;
     link.verify_genesis()?;
     if link.body.payload.kind() != Kind::User || link.principal() != principal {
         return Err(Error::Bootstrap("principal does not match user genesis"));
     }
     let Payload::User {
+        custodian,
         master_key: committed_master,
         ..
     } = &link.body.payload
@@ -140,6 +159,9 @@ pub fn verify_user_principal_response(
     };
     if *committed_master != Some(*master_key) {
         return Err(Error::Bootstrap("genesis master key differs from request"));
+    }
+    if custodian != expected_custodian {
+        return Err(Error::Bootstrap("genesis custodian differs from request"));
     }
     if link.body.next_commit != rotation.commitment() {
         return Err(Error::Bootstrap("genesis commitment differs from request"));
@@ -286,6 +308,9 @@ fn successor_body(
 ) -> Result<Body, Error> {
     if current.commitment() != parent.body.next_commit {
         return Err(Error::Commitment);
+    }
+    if current.public_key() == next.public_key() {
+        return Err(Error::Successor("next rotation key must be distinct"));
     }
     Ok(Body {
         root: parent.principal().root,

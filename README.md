@@ -38,7 +38,11 @@ covered (see [`res/conformance.md`](res/conformance.md)). See
 core APIs, existing `cygnus-wasm` exports, and remaining SDK integration work.
 The wasm crate exposes verification and client-side signing steps (identity
 bootstrap response checks, device certificates, event signing, and user-chain
-rotation). It takes seeds from the caller and never generates or stores keys;
+rotation). For identity and device operations it takes seeds from the caller
+and never generates or stores long-term identity keys. Its DMLS exports
+additionally generate MLS key-package secrets and retain group state in a
+process-wide in-memory registry; callers are responsible for protecting those
+secrets and for persisting or discarding the registry.
 UniFFI bindings and a prototype CLI are planned.
 
 Setup: `pre-commit install` and `git config --local include.path ../.gitconfig`.

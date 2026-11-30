@@ -3,8 +3,9 @@
 //!
 //! Without the `logging` feature every macro is empty, so a protocol crate can
 //! depend on this crate unconditionally and still compile for `wasm32` without
-//! a logging stack. With `logging` enabled, `RUST_LOG` selects the level
-//! (`off`, `error`, `warn`, `info`, `debug`, `trace`) and events go to stderr.
+//! a logging stack. With `logging` enabled, the application must call [`init`]
+//! once to install the stderr subscriber. `RUST_LOG` selects the level (`off`,
+//! `error`, `warn`, `info`, `debug`, `trace`).
 
 #[cfg(feature = "logging")]
 extern crate std;
@@ -259,7 +260,8 @@ mod subscriber {
 /// Install the compact stderr subscriber, filtered by the global `RUST_LOG`
 /// level.
 ///
-/// Only the first call has any effect; later calls are ignored. This is a no-op
+/// Applications should call this during startup before emitting events. Only
+/// the first call has any effect; later calls are ignored. This is a no-op
 /// without the `logging` feature.
 #[cfg(feature = "logging")]
 pub fn init() {

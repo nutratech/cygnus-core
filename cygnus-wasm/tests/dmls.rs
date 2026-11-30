@@ -41,6 +41,29 @@ fn canonical(value: &Value) -> String {
     rezzy_json::to_canonical_string(value).unwrap()
 }
 
+fn registry_json(principal: &str, device: &str, device_seed: u8) -> String {
+    let master = ed25519_zebra::SigningKey::from([device_seed.wrapping_add(10); 32]);
+    let self_signing = ed25519_zebra::SigningKey::from([device_seed.wrapping_add(20); 32]);
+    let device_key = ed25519_zebra::SigningKey::from([device_seed; 32]);
+    let certificate = cygnus_core::cert::DeviceCertificate::issue(
+        principal,
+        &master,
+        &self_signing,
+        device,
+        &device_key,
+    )
+    .unwrap();
+    let public =
+        |key: &ed25519_zebra::SigningKey| B64.encode(<[u8; 32]>::from(key.verification_key()));
+    let raw = format!(
+        r#"{{"masterKeys":[{{"principal":"{principal}","key":"{}"}}],"roots":[{{"principal":"{principal}","userEpochHeight":1,"generation":1,"selfSigningKey":"{}"}}],"certificates":[{{"principal":"{principal}","certificate":{}}}],"revoked":[]}}"#,
+        public(&master),
+        public(&self_signing),
+        canonical(&certificate),
+    );
+    canonical(&parse(&raw))
+}
+
 /// Start from an empty registry, discarding every group the test has used.
 fn clear(groups: &[String]) {
     for group in groups {
@@ -205,6 +228,7 @@ fn an_external_join_is_applied_and_decrypts_the_next_epoch() {
             room,
             &target,
             &canonical(&commit_content),
+            &registry_json(CAROL, "CAROL1", 5),
         )
         .unwrap(),
     );
@@ -222,7 +246,7 @@ fn an_external_join_is_applied_and_decrypts_the_next_epoch() {
             "m.dmls.external_commit",
             &external_content,
             &ctx,
-            None,
+            Some(registry_json(CAROL, "CAROL1", 5)),
         )
         .unwrap(),
     );

@@ -245,7 +245,10 @@ fn seal_content_hash_is_required() {
         .get_mut("content")
         .unwrap()
         .insert("sealed_height".into(), 3.into());
-    assert!(authorize_seal(&event, &fixture.context).is_err());
+    assert_eq!(
+        authorize_seal(&event, &fixture.context),
+        Err(Error::Authorization("content hash mismatch"))
+    );
 }
 
 fn principal_id(kind: Kind, root: [u8; 32]) -> String {
