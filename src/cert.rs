@@ -137,13 +137,17 @@ impl DeviceCertificate {
 /// The signature covers `matrix-cygnus-device-root-v1\0` followed by the
 /// canonical JSON object
 /// `{"generation":…,"previous_root":…,"principal":…,"self_signing_key":…,"user_epoch_height":…}`.
-/// `previous_root` is `null` for the first root at an epoch height, otherwise
-/// the event ID being replaced.
+/// `previous_root` may be `null` at generation 1 when there is no earlier root
+/// to re-anchor from, including the first root at a higher epoch height;
+/// otherwise it is the event ID being replaced. Generation 2 and later MUST
+/// name a previous root.
 ///
 /// # Errors
 /// Returns [`Error::Principal`] for a non-canonical user principal,
-/// [`Error::DeviceRoot`] for a zero generation or malformed `previous_root`,
-/// and certificate errors for an invalid `self_signing_key`.
+/// [`Error::DeviceRoot`] for a zero generation, a missing `previous_root` after
+/// generation 1, a malformed `previous_root`, or an integer outside Matrix
+/// Canonical JSON's range, and certificate errors for an invalid
+/// `self_signing_key`.
 pub fn sign_device_root(
     principal: &str,
     user_epoch_height: u64,
@@ -209,6 +213,13 @@ fn device_root_statement(
     if generation == 0 {
         return Err(Error::DeviceRoot("generation must be at least 1"));
     }
+    // Generation 1 may re-anchor from a lower epoch's last root (00FC Open
+    // Problem 3), so only later generations require a previous root.
+    if generation > 1 && previous_root.is_none() {
+        return Err(Error::DeviceRoot(
+            "previous_root required after generation 1",
+        ));
+    }
     decode_key(self_signing_key)?;
     if let Some(root) = previous_root {
         let body = root.strip_prefix('$').unwrap_or("");
@@ -230,9 +241,9 @@ fn device_root_statement(
     object.insert("principal".into(), principal.into());
     object.insert("self_signing_key".into(), self_signing_key.into());
     object.insert("user_epoch_height".into(), user_epoch_height.into());
-    Ok(rezzy_json::to_canonical_string(&Value::Object(object))
-        .expect("device-root statements contain only canonical JSON values")
-        .into_bytes())
+    rezzy_json::to_canonical_string(&Value::Object(object))
+        .map(String::into_bytes)
+        .map_err(|_| Error::DeviceRoot("integer exceeds canonical JSON range"))
 }
 
 /// Validate a device ID's length and permitted ASCII characters.
@@ -496,7 +507,7 @@ mod tests {
                 0,
                 2,
                 &self_signing,
-                None,
+                Some("$previous"),
                 &master_key,
                 &signature
             ),
@@ -518,5 +529,56 @@ mod tests {
                 Err(Error::DeviceRoot("invalid previous_root"))
             );
         }
+    }
+
+    #[test]
+    fn rejects_device_root_integers_outside_canonical_json_range() {
+        let (principal, _, self_signing) = device_root_fixture();
+        let master = SigningKey::from([0x51; 32]);
+        assert_eq!(
+            sign_device_root(&principal, 1u64 << 53, 1, &self_signing, None, &master),
+            Err(Error::DeviceRoot("integer exceeds canonical JSON range"))
+        );
+        assert_eq!(
+            sign_device_root(
+                &principal,
+                0,
+                1u64 << 53,
+                &self_signing,
+                Some("$previous"),
+                &master
+            ),
+            Err(Error::DeviceRoot("integer exceeds canonical JSON range"))
+        );
+    }
+
+    #[test]
+    fn requires_a_previous_root_after_generation_one() {
+        let (principal, _, self_signing) = device_root_fixture();
+        let master = SigningKey::from([0x51; 32]);
+        assert_eq!(
+            sign_device_root(&principal, 0, 2, &self_signing, None, &master),
+            Err(Error::DeviceRoot(
+                "previous_root required after generation 1"
+            ))
+        );
+    }
+
+    #[test]
+    fn generation_one_may_re_anchor_from_a_lower_epoch_root() {
+        let (principal, master_key, self_signing) = device_root_fixture();
+        let master = SigningKey::from([0x51; 32]);
+        let signature =
+            sign_device_root(&principal, 3, 1, &self_signing, Some("$previous"), &master).unwrap();
+        verify_device_root(
+            &principal,
+            3,
+            1,
+            &self_signing,
+            Some("$previous"),
+            &master_key,
+            &signature,
+        )
+        .unwrap();
     }
 }

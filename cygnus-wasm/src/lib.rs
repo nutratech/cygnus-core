@@ -230,13 +230,16 @@ pub fn create_device_certificate(
 /// Sign an `m.room.device_root` tuple with the principal's master key and
 /// return the unpadded base64url signature.
 ///
-/// `userEpochHeight` and `generation` are decimal strings, since protocol
-/// heights exceed what a JS number represents exactly. `previousRoot` is empty
-/// for the first root at an epoch height, otherwise the event ID being replaced.
+/// `userEpochHeight` and `generation` are decimal strings to avoid JS number
+/// coercion; their wire values must still be at most 2^53 - 1 because the
+/// signed tuple uses Matrix Canonical JSON numbers. `previousRoot` may be absent
+/// or null at generation 1 when there is no earlier root to re-anchor from,
+/// otherwise it is the event ID being replaced.
 ///
 /// # Errors
-/// Throws for a non-user principal, a zero generation, a malformed
-/// `previousRoot`, or a malformed seed or self-signing key.
+/// Throws for a non-user principal, a zero generation, a missing
+/// `previousRoot` after generation 1, a malformed `previousRoot`, an integer
+/// outside Canonical JSON's range, or a malformed seed or self-signing key.
 #[wasm_bindgen(js_name = signDeviceRootMaster)]
 // `wasm-bindgen` maps `Option<String>` to `string | undefined`; a borrowed
 // option is not an exportable argument type.
@@ -255,7 +258,7 @@ pub fn sign_device_root_master(
     let generation = generation
         .parse::<u64>()
         .map_err(|_| JsError::new("generation must be a decimal u64"))?;
-    let previous = previous_root.as_deref().filter(|root| !root.is_empty());
+    let previous = previous_root.as_deref();
     sign_device_root(
         principal,
         height,
@@ -270,8 +273,9 @@ pub fn sign_device_root_master(
 /// Verify an `m.room.device_root` tuple against the master key from the
 /// principal's active user epoch.
 ///
-/// `userEpochHeight` and `generation` are decimal strings. `previousRoot` is
-/// empty or `null` for the first root at an epoch height.
+/// `userEpochHeight` and `generation` are decimal strings with values at most
+/// 2^53 - 1. `previousRoot` may be absent or `null` at generation 1, otherwise
+/// it is the event ID being replaced.
 ///
 /// # Errors
 /// Throws when the tuple is malformed or the master signature does not verify.
@@ -294,7 +298,7 @@ pub fn verify_device_root_master(
     let generation = generation
         .parse::<u64>()
         .map_err(|_| JsError::new("generation must be a decimal u64"))?;
-    let previous = previous_root.as_deref().filter(|root| !root.is_empty());
+    let previous = previous_root.as_deref();
     verify_device_root(
         principal,
         height,
