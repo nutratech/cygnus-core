@@ -128,6 +128,10 @@ fn cutover_filter_excludes_historical_state_candidates_before_selection() {
         (historical_id.clone(), historical),
         (current_id.clone(), current),
     ];
+    let eligible =
+        RoomAuthState::filter_state_events_after_seal(candidates.clone(), &graph, None).unwrap();
+    assert_eq!(eligible.len(), 2);
+
     let state =
         RoomAuthState::from_state_events_after_seal(candidates, &graph, Some("$seal")).unwrap();
     let topic = state.get("m.room.topic", "").unwrap();

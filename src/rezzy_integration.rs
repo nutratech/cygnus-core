@@ -148,6 +148,32 @@ impl RoomAuthState {
     where
         I: IntoIterator<Item = (String, Value)>,
     {
+        Self::from_state_events(Self::filter_state_events_after_seal(
+            events, graph, seal_id,
+        )?)
+    }
+
+    /// Filter state candidates by the accepted seal's causal cutover before
+    /// passing them to a state resolver.
+    ///
+    /// Unlike [`Self::from_state_events`], this preserves multiple eligible
+    /// candidates with the same `(type, state_key)` so the caller's resolver
+    /// can select the state event. Use `from_state_events` only after that
+    /// selection; it rejects conflicting already-selected state entries.
+    /// `graph` must contain the candidates and the seal's ancestry; `seal_id`
+    /// is the resolved seal, or `None` when the room has none.
+    ///
+    /// # Errors
+    /// [`RezzyError::Parse`] if `seal_id` does not identify a seal in `graph`
+    /// or any candidate is absent from `graph`.
+    pub fn filter_state_events_after_seal<I>(
+        events: I,
+        graph: &SealGraph,
+        seal_id: Option<&str>,
+    ) -> Result<Vec<(String, Value)>, RezzyError>
+    where
+        I: IntoIterator<Item = (String, Value)>,
+    {
         if let Some(seal_id) = seal_id {
             if graph.get(seal_id).is_none_or(|event| event.seal.is_none()) {
                 return Err(RezzyError::Parse(format!(
@@ -163,11 +189,10 @@ impl RoomAuthState {
                 )));
             }
         }
-        Self::from_state_events(
-            events
-                .into_iter()
-                .filter(|(event_id, _)| graph.cutover_allows(event_id, seal_id)),
-        )
+        Ok(events
+            .into_iter()
+            .filter(|(event_id, _)| graph.cutover_allows(event_id, seal_id))
+            .collect())
     }
 
     /// The selected state as a Rezzy `RoomState`.

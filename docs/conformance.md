@@ -88,7 +88,7 @@ Status:
 | 34  | Non-joined seal sender rejected                                | done    | `auth_seal` rejects a sender whose membership is not `join`.                                                                                                                                                            |
 | 35  | Honest old-height ancestor survives                            | done    | `seal::cutover_filter_keeps_only_the_seal_causal_past`.                                                                                                                                                                 |
 | 36  | Historical-branch message excluded by the resolved seal        | done    | `seal::a_higher_seals_ancestry_decides_which_old_events_survive`.                                                                                                                                                       |
-| 37  | Historical-branch state event excluded before state resolution | partial | `RoomAuthState::from_state_events_after_seal` and its test apply the resolved seal's causal-past filter to a state candidate, but state resolution is caller-owned and no production path invokes the filter before it. |
+| 37  | Historical-branch state event excluded before state resolution | partial | `RoomAuthState::filter_state_events_after_seal` and its test apply the resolved seal's causal-past filter while preserving eligible candidates, but state resolution is caller-owned and no production path invokes the filter before it. |
 
 ### P6 — redaction (3)
 
