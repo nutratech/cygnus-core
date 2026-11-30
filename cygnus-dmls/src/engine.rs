@@ -324,6 +324,13 @@ fn verify_commit_group_info(
     Ok(())
 }
 
+/// Whether `sender` made the Commit that produced a held state. A valid
+/// `GroupInfo` signature is not enough: any member of that state can make one.
+fn made_by(held: &HeldBranch, sender: &MemberKey) -> Result<bool, EngineError> {
+    let meta = BranchMeta::decode(held.meta()).map_err(|e| EngineError::Mls(e.to_string()))?;
+    Ok(meta.committer.as_ref() == Some(sender))
+}
+
 fn stored_group_context(group: &MlsGroup, provider: &OpenMlsRustCrypto) -> Option<GroupContext> {
     provider
         .storage()
@@ -407,6 +414,7 @@ pub fn join_welcome(
                 other => mls(other),
             }
         })?;
+    let committer = member_of(staged.welcome_sender().map_err(mls)?.credential())?;
     let group = staged.into_group(&provider).map_err(mls)?;
     if group_id_of(&group)? != *group_id {
         return Err(EngineError::BadArgument("group_id"));
@@ -415,11 +423,10 @@ pub fn join_welcome(
     verify_tree_members(&group, signer, registry)?;
     let summary = summarize(&group, *group_id, commit_id)?;
     let mut branch = HeldBranch::new(provider, group);
-    branch.set_meta(
-        BranchMeta::from_group(branch.group(), group_id)
-            .map_err(|e| EngineError::Mls(e.to_string()))?
-            .encode(),
-    );
+    let mut meta = BranchMeta::from_group(branch.group(), group_id)
+        .map_err(|e| EngineError::Mls(e.to_string()))?;
+    meta.committer = Some(committer);
+    branch.set_meta(meta.encode());
     Ok((branch, summary))
 }
 
@@ -1242,8 +1249,10 @@ pub enum ApplyOutcome {
 /// This path has no device-root registry, so it refuses a Commit that Adds a
 /// leaf (`uncertified:registry_required`) or whose Update/UpdatePath claims a
 /// different identity from the authenticated sender. Same-identity updates,
-/// including signature-key rotation, remain allowed. Use
-/// [`apply_commit_certified`] to certify all installed leaves.
+/// including signature-key rotation, remain allowed. It also refuses a new
+/// Commit that carries a non-empty plan, which cannot be recomputed without a
+/// registry. Use [`apply_commit_certified`] for those and to certify all
+/// installed leaves.
 ///
 /// # Errors
 ///
@@ -1363,6 +1372,9 @@ pub fn apply_external_commit(
     // A replay for a result this device already holds needs no base state:
     // verify the signed GroupInfo against that result and the joiner's key.
     if let Some(held) = entry.branch(&new_id) {
+        if !made_by(held, &ctx.sender)? {
+            return Ok(ApplyOutcome::Rejected("mismatch:sender"));
+        }
         let Some(expected_context) = stored_group_context(held.group(), held.provider()) else {
             return Err(RegistryError::BadState("held group context is unavailable").into());
         };
@@ -1496,7 +1508,9 @@ fn finish_apply(
             let held = entry
                 .branch(&new_id)
                 .ok_or(EngineError::BadArgument("state"))?;
-            BranchMeta::decode(held.meta()).map_err(|e| EngineError::Mls(e.to_string()))?;
+            if !made_by(held, sender)? {
+                return Ok(ApplyOutcome::Rejected("mismatch:sender"));
+            }
             if group_id_of(held.group())? != group_id
                 || held.group().epoch().as_u64() != group_info.epoch().as_u64()
             {
@@ -1575,6 +1589,9 @@ fn apply_event(
         if held.epoch() != target_epoch {
             return Ok(ApplyOutcome::Rejected("mismatch:group_info"));
         }
+        if !made_by(held, &ctx.sender)? {
+            return Ok(ApplyOutcome::Rejected("mismatch:sender"));
+        }
         let Some(expected_context) = stored_group_context(held.group(), held.provider()) else {
             return Err(RegistryError::BadState("held group context is unavailable").into());
         };
@@ -1594,24 +1611,28 @@ fn apply_event(
         };
         return Ok(ApplyOutcome::Applied(summary));
     }
-    // Only a merge advertises a plan to reproduce, and only a merge that would
-    // install a new branch needs the full plan check. A replay above returned
-    // before this point, so it still works after the base states were dropped.
-    let expected_members: Option<BTreeSet<MemberId>> = match (event_type, registry) {
-        (wire::MERGE_EVENT, Some(registry)) => {
-            let ids: Vec<[u8; 32]> = resolves.iter().copied().collect();
-            let plan = match plan_merge(entry, &ids, registry)? {
-                PlanOutcome::Planned(plan) => plan,
-                PlanOutcome::Deferred(reason) => return Ok(ApplyOutcome::Deferred(reason)),
-                PlanOutcome::Rejected(reason) => return Ok(ApplyOutcome::Rejected(reason)),
-            };
-            let summary = PlanSummary::from_plan(&plan)?;
-            if plan.base != parsed.base.id || summary != parsed.plan {
-                return Ok(ApplyOutcome::Rejected("mismatch:plan"));
-            }
-            Some(plan.members.keys().cloned().collect())
+    // A merge, or any Commit that carries a plan (a one-tip merge can remove a
+    // revoked device), must reproduce it before installing a new branch. A
+    // replay returned above, so it still works after the base states were
+    // dropped.
+    let has_plan = event_type == wire::MERGE_EVENT || parsed.plan != PlanSummary::default();
+    let expected_members: Option<BTreeSet<MemberId>> = if has_plan {
+        let Some(registry) = registry else {
+            return Ok(ApplyOutcome::Rejected("uncertified:registry_required"));
+        };
+        let ids: Vec<[u8; 32]> = resolves.iter().copied().collect();
+        let plan = match plan_merge(entry, &ids, registry)? {
+            PlanOutcome::Planned(plan) => plan,
+            PlanOutcome::Deferred(reason) => return Ok(ApplyOutcome::Deferred(reason)),
+            PlanOutcome::Rejected(reason) => return Ok(ApplyOutcome::Rejected(reason)),
+        };
+        let summary = PlanSummary::from_plan(&plan)?;
+        if plan.base != parsed.base.id || summary != parsed.plan {
+            return Ok(ApplyOutcome::Rejected("mismatch:plan"));
         }
-        _ => None,
+        Some(plan.members.keys().cloned().collect())
+    } else {
+        None
     };
     let commit = parsed.commit;
     let sender = ctx.sender.clone();
@@ -2242,6 +2263,95 @@ mod tests {
             ApplyOutcome::Applied(_)
         ));
         assert_eq!(bob_entry.export().unwrap(), after);
+    }
+
+    #[test]
+    fn a_one_tip_merge_commit_with_a_plan_needs_the_registry() {
+        let (alice, bob, mut a, mut b, tip) = three_member_group();
+        let mut registry =
+            device_registry(&[(ALICE, 1, "ALICE1"), (BOB, 2, "BOB1"), (CAROL, 3, "CAROL1")]);
+        registry.revoke(&public(&key(3)));
+        let MergeOutcome::Merged(out) =
+            merge(&mut a, &alice, std::slice::from_ref(&tip), &registry, &[]).unwrap()
+        else {
+            panic!("expected a merge");
+        };
+        let ctx = ApplyCtx {
+            sender: alice.member_key(),
+            ancestors: BTreeSet::from([tip.event_id.clone().unwrap()]),
+        };
+        assert_ne!(bob.member_key(), alice.member_key());
+        assert_eq!(
+            apply_commit(&mut b, wire::COMMIT_EVENT, &out.content, &ctx).unwrap(),
+            ApplyOutcome::Rejected("uncertified:registry_required")
+        );
+        let ApplyOutcome::Applied(summary) =
+            apply_commit_certified(&mut b, wire::COMMIT_EVENT, &out.content, &ctx, &registry)
+                .unwrap()
+        else {
+            panic!("expected applied");
+        };
+        assert_eq!(summary.members.len(), 2);
+    }
+
+    #[test]
+    fn replay_and_plan_are_bound_to_the_commit() {
+        let (alice, bob, mut a, mut b, tip) = three_member_group();
+        let update = commit(&mut a, &alice, &tip, &CommitOp::SelfUpdate).unwrap();
+        let registry =
+            device_registry(&[(ALICE, 1, "ALICE1"), (BOB, 2, "BOB1"), (CAROL, 3, "CAROL1")]);
+        let ctx = |sender: &Signer| ApplyCtx {
+            sender: sender.member_key(),
+            ancestors: BTreeSet::from([tip.event_id.clone().unwrap()]),
+        };
+        let mut apply = |content: &Value, sender: &Signer| {
+            apply_commit_certified(&mut b, wire::COMMIT_EVENT, content, &ctx(sender), &registry)
+                .unwrap()
+        };
+
+        // A plan the base does not produce is refused before installing.
+        let mut forged = update.content.clone();
+        forged
+            .as_object_mut()
+            .unwrap()
+            .get_mut("plan")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "removes".into(),
+                Value::Array(vec![bob.member_key().to_wire().into()]),
+            );
+        assert_eq!(
+            apply(&forged, &alice),
+            ApplyOutcome::Rejected("mismatch:plan")
+        );
+        assert!(matches!(
+            apply(&update.content, &alice),
+            ApplyOutcome::Applied(_)
+        ));
+
+        // Bob is a member of the result, so Bob can sign a valid GroupInfo for
+        // it, but Bob did not make Alice's Commit.
+        let bob_info = {
+            let branch = b.branch(&update.commit_id).unwrap();
+            branch
+                .group()
+                .export_group_info(branch.provider().crypto(), &bob.pair, true)
+                .unwrap()
+                .to_bytes()
+                .unwrap()
+        };
+        let mut replay = update.content.clone();
+        replay.as_object_mut().unwrap().insert(
+            "group_info".into(),
+            crate::content::b64_encode(&bob_info).into(),
+        );
+        assert_eq!(
+            apply_commit_certified(&mut b, wire::COMMIT_EVENT, &replay, &ctx(&bob), &registry,)
+                .unwrap(),
+            ApplyOutcome::Rejected("mismatch:sender")
+        );
     }
 
     #[test]

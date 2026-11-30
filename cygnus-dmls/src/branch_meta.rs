@@ -32,6 +32,10 @@ pub(crate) struct BranchMeta {
     pub external_joiners: BTreeSet<MemberId>,
     /// Carried for parity with the model; not used by planning.
     pub parent_transcript_hash: Vec<u8>,
+    /// Who made the Commit that produced this state; `None` for a new group.
+    /// A replay cannot re-open the encrypted Commit, so this binds it to its
+    /// sender.
+    pub committer: Option<MemberKey>,
 }
 
 /// The inputs gathered from one received Commit before it is merged.
@@ -101,6 +105,7 @@ impl BranchMeta {
         op: &crate::engine::CommitOp,
         has_update_path: bool,
     ) -> Result<(), MergeError> {
+        self.committer = Some(signer.clone());
         match op {
             crate::engine::CommitOp::Add(_)
             | crate::engine::CommitOp::AddAll(_)
@@ -163,6 +168,7 @@ impl BranchMeta {
         let updates = commit.updates;
         let removes = commit.removes;
         let update_path = commit.update_path;
+        self.committer = Some(sender.clone());
         // Resolve removals against the pre-Commit member slots before looking
         // up Adds in the post-Commit group, where slots may have been reused.
         for removed in removes {
@@ -201,6 +207,7 @@ impl BranchMeta {
         epoch: u64,
         joiner: &MemberKey,
     ) -> Result<(), MergeError> {
+        self.committer = Some(joiner.clone());
         let member_id = member_id_from_key(joiner);
         for member in group.members() {
             let (id, mut leaf) = leaf_from_member(&member, group_id)?;
@@ -307,6 +314,8 @@ impl BranchMeta {
             put_member_id(&mut out, member_id);
         }
         put_bytes(&mut out, &self.parent_transcript_hash);
+        let committer = self.committer.as_ref().map(MemberKey::to_wire);
+        put_bytes(&mut out, committer.unwrap_or_default().as_bytes());
         out
     }
 
@@ -336,6 +345,15 @@ impl BranchMeta {
             }
         }
         let parent_transcript_hash = r.bytes()?.to_vec();
+        let committer = match r.bytes()? {
+            [] => None,
+            bytes => Some(
+                std::str::from_utf8(bytes)
+                    .ok()
+                    .and_then(|text| MemberKey::parse(text).ok())
+                    .ok_or(MergeError::Invalid("branch metadata committer"))?,
+            ),
+        };
         if !r.buf.is_empty() {
             return Err(MergeError::Invalid("trailing branch metadata"));
         }
@@ -344,6 +362,7 @@ impl BranchMeta {
             removed,
             external_joiners,
             parent_transcript_hash,
+            committer,
         })
     }
 }
@@ -647,6 +666,10 @@ mod tests {
     fn metadata_round_trips_all_fields() {
         let mut meta = BranchMeta {
             parent_transcript_hash: b"transcript".to_vec(),
+            committer: Some(MemberKey {
+                principal: ALICE.to_owned(),
+                device_id: "D1".to_owned(),
+            }),
             ..BranchMeta::default()
         };
         meta.members.insert(

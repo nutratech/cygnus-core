@@ -839,7 +839,7 @@ impl Rfc9420Tree {
         }
         for (node_index, node) in tree.nodes().iter().enumerate() {
             if matches!(node, Some(TreeNode::Parent(_)))
-                && leftmost_leaf(&tree, node_index)? >= member_count
+                && !has_member_leaf(&tree, node_index, member_count)?
             {
                 return Err(invalid(format!(
                     "padding parent node {node_index} must be blank"
@@ -947,7 +947,7 @@ impl Rfc9420Tree {
         node_index: usize,
         node: Option<ParentNode>,
     ) -> Result<(), InvalidTree> {
-        if node.is_some() && leftmost_leaf(&self.tree, node_index)? >= self.member_count {
+        if node.is_some() && !has_member_leaf(&self.tree, node_index, self.member_count)? {
             return Err(invalid(format!(
                 "parent node {node_index} is in padding and must stay blank"
             )));
@@ -984,6 +984,28 @@ fn leftmost_leaf(tree: &RatchetTree, mut node_index: usize) -> Result<usize, Inv
         node_index = *left;
     }
     Ok(node_index / 2)
+}
+
+fn has_member_leaf(
+    tree: &RatchetTree,
+    node_index: usize,
+    member_count: usize,
+) -> Result<bool, InvalidTree> {
+    if !tree.children.contains_key(&node_index) {
+        return Err(invalid(format!("node index {node_index} is not a parent")));
+    }
+    let mut stack = vec![node_index];
+    while let Some(node) = stack.pop() {
+        if node % 2 == 0 {
+            if node / 2 < member_count {
+                return Ok(true);
+            }
+        } else if let Some(&(left, right)) = tree.children.get(&node) {
+            stack.push(left);
+            stack.push(right);
+        }
+    }
+    Ok(false)
 }
 
 impl std::ops::Deref for Rfc9420Tree {
@@ -1063,6 +1085,18 @@ mod tests {
                 assert_eq!(tree.leaf_depth(leaf).unwrap(), tree.depth());
             }
         }
+    }
+
+    #[test]
+    fn rfc9420_tree_rejects_parents_covering_only_padding() {
+        let mut tree = Rfc9420Tree::new(5).unwrap();
+        assert!(tree
+            .set_parent(13, Some(ParentNode::new(b"padding".to_vec())))
+            .is_err());
+
+        let mut nodes = vec![None; 15];
+        nodes[13] = Some(TreeNode::Parent(ParentNode::new(b"padding".to_vec())));
+        assert!(Rfc9420Tree::with_nodes(5, Some(nodes)).is_err());
     }
 
     #[test]

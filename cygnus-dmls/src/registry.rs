@@ -156,9 +156,14 @@ fn restore(
 }
 
 impl HeldBranch {
-    /// Wrap a freshly created or joined group.
+    /// Wrap a freshly created or joined group and its group-scoped provider.
+    ///
+    /// This stays crate-private so callers cannot attach a shared provider:
+    /// [`GroupEntry::export`] snapshots every value in the provider's storage.
+    /// Engine construction paths supply a fresh provider or one restored from
+    /// a single branch snapshot.
     #[must_use]
-    pub fn new(provider: OpenMlsRustCrypto, group: MlsGroup) -> Self {
+    pub(crate) fn new(provider: OpenMlsRustCrypto, group: MlsGroup) -> Self {
         Self {
             provider,
             group,
@@ -219,7 +224,11 @@ impl HeldBranch {
     }
 
     /// Mutable access to the group and its provider, for the caller's closure.
-    pub fn parts_mut(&mut self) -> (&mut MlsGroup, &OpenMlsRustCrypto) {
+    ///
+    /// Crate-private because [`GroupEntry::export`] snapshots the whole
+    /// provider: exposing it would let a caller add another group's secrets to
+    /// this branch's persisted blob.
+    pub(crate) fn parts_mut(&mut self) -> (&mut MlsGroup, &OpenMlsRustCrypto) {
         (&mut self.group, &self.provider)
     }
 }
@@ -509,6 +518,11 @@ impl GroupEntry {
     }
 
     /// Serialize to the versioned blob (not yet base64).
+    ///
+    /// Each branch's provider is group-scoped: constructors and [`HeldBranch`]
+    /// accessors that take a provider are crate-private, so a branch cannot
+    /// share storage with another group. The snapshot therefore contains only
+    /// this group's MLS state.
     ///
     /// # Errors
     ///

@@ -225,7 +225,10 @@ pub fn dmls_external_commit(
 /// returns `rejected` with `uncertified:registry_required`; a replay of an
 /// already-held result (for example, after a Welcome) may return `applied`
 /// without a registry when its `GroupInfo` is validly signed by the session
-/// sender. Malformed `contentJson` for a loaded group returns `rejected` with
+/// sender. A replay from anyone but the original committer is `rejected` with
+/// `mismatch:sender`. A new commit with a non-empty `plan` also needs the
+/// registry (`uncertified:registry_required`). Malformed `contentJson` for a
+/// loaded group returns `rejected` with
 /// reason `malformed`; malformed `ctxJson` throws `bad_argument`.
 ///
 /// Returns `{status:"applied", groupId, commitId, epoch, members,
