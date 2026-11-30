@@ -100,8 +100,8 @@ impl Signer {
     #[must_use]
     pub fn member_key(&self) -> MemberKey {
         MemberKey {
-            principal: self.identity.principal.clone(),
-            device_id: self.identity.device_id.clone(),
+            principal: self.identity.principal().to_owned(),
+            device_id: self.identity.device_id().to_owned(),
         }
     }
 
@@ -130,7 +130,7 @@ pub struct KeyPackageOut {
 /// [`EngineError`] if `OpenMLS` or content building fails.
 pub fn key_package(signer: &Signer, expires_ts: Option<u64>) -> Result<KeyPackageOut, EngineError> {
     // Validate once: the principal must be a user principal.
-    if Principal::parse(&signer.identity.principal).map(|p| p.kind) != Ok(Kind::User) {
+    if Principal::parse(signer.identity.principal()).map(|p| p.kind) != Ok(Kind::User) {
         return Err(EngineError::BadArgument("principal"));
     }
     let provider = OpenMlsRustCrypto::default();
@@ -187,14 +187,14 @@ fn group_id_of(group: &MlsGroup) -> Result<[u8; 32], EngineError> {
         .map_err(|_| EngineError::BadArgument("group_id"))
 }
 
-fn member_of(credential: &Credential) -> Result<MemberKey, EngineError> {
+pub(crate) fn member_of(credential: &Credential) -> Result<MemberKey, EngineError> {
     let basic = BasicCredential::try_from(credential.clone())
         .map_err(|_| EngineError::BadArgument("credential"))?;
     let identity = MemberIdentity::from_credential_bytes(basic.identity())
         .map_err(|_| EngineError::BadArgument("credential"))?;
     Ok(MemberKey {
-        principal: identity.principal,
-        device_id: identity.device_id,
+        principal: identity.principal().to_owned(),
+        device_id: identity.device_id().to_owned(),
     })
 }
 
@@ -248,6 +248,50 @@ fn verify_own_leaf(group: &MlsGroup, signer: &Signer) -> Result<(), EngineError>
     }
     if member_of(leaf.credential())? != signer.member_key() {
         return Err(EngineError::BadArgument("identity"));
+    }
+    Ok(())
+}
+
+fn verify_commit_group_info(
+    group: &MlsGroup,
+    provider: &OpenMlsRustCrypto,
+    info: &openmls::messages::group_info::VerifiableGroupInfo,
+    sender: &MemberKey,
+    expected_context: Option<&GroupContext>,
+) -> Result<(), RegistryError> {
+    let members: Vec<_> = group.members().collect();
+    let verify_with = |member: &Member| {
+        let key = OpenMlsSignaturePublicKey::from_signature_key(
+            member.signature_key.clone().into(),
+            group.ciphersuite().signature_algorithm(),
+        );
+        info.clone().verify(provider.crypto(), &key)
+    };
+    let sender_member = members
+        .iter()
+        .find(|member| member_of(&member.credential).is_ok_and(|identity| identity == *sender));
+    let Some(verified) = sender_member.and_then(|member| verify_with(member).ok()) else {
+        if members.iter().any(|member| verify_with(member).is_ok()) {
+            return Err(RegistryError::Rejected("mismatch:sender"));
+        }
+        return Err(RegistryError::Rejected("mismatch:group_info"));
+    };
+    if expected_context.is_some_and(|context| verified.group_context() != context) {
+        return Err(RegistryError::Rejected("mismatch:group_info"));
+    }
+    let Some(tree) = verified.extensions().ratchet_tree() else {
+        return Err(RegistryError::Rejected("mismatch:group_info"));
+    };
+    let expected_tree = group
+        .export_ratchet_tree()
+        .tls_serialize_detached()
+        .map_err(|_| RegistryError::Rejected("mismatch:group_info"))?;
+    let actual_tree = tree
+        .ratchet_tree()
+        .tls_serialize_detached()
+        .map_err(|_| RegistryError::Rejected("mismatch:group_info"))?;
+    if actual_tree != expected_tree {
+        return Err(RegistryError::Rejected("mismatch:group_info"));
     }
     Ok(())
 }
@@ -380,7 +424,7 @@ pub fn encrypt(
     EncryptedContent {
         group_id: *group_id,
         mls_epoch: group.epoch().as_u64(),
-        sender_device: signer.identity.device_id.clone(),
+        sender_device: signer.identity.device_id().to_owned(),
         ciphertext,
     }
     .to_value()
@@ -634,7 +678,7 @@ fn commit_inner(
     let merged = merged.to_vec();
 
     let (commit_id, content, welcome, summary) =
-        entry.apply_with(&base_id, None, &resolves, |group, provider| {
+        entry.apply_with_meta(&base_id, None, &resolves, |group, provider, meta_bytes| {
             if group.epoch().as_u64() != base_ref.id.mls_epoch {
                 return Err(RegistryError::Rejected("stale_epoch"));
             }
@@ -696,6 +740,10 @@ fn commit_inner(
                     (bundle.commit().clone(), None)
                 }
             };
+            let has_update_path = group
+                .pending_commit()
+                .and_then(StagedCommit::update_path_leaf_node)
+                .is_some();
             group
                 .merge_pending_commit(provider)
                 .map_err(mls)
@@ -726,29 +774,20 @@ fn commit_inner(
             .to_value()
             .map_err(|e| RegistryError::Mls(e.to_string()))?;
             let summary = summarize(group, group_id, commit_id).map_err(as_reg)?;
+            let mut meta =
+                BranchMeta::decode(meta_bytes).map_err(|e| RegistryError::Mls(e.to_string()))?;
+            meta.after_local_commit(
+                group,
+                &group_id,
+                group.epoch().as_u64(),
+                &signer.member_key(),
+                op,
+                has_update_path,
+            )
+            .map_err(|e| RegistryError::Mls(e.to_string()))?;
+            *meta_bytes = meta.encode();
             Ok((commit_id, (commit_id, content, welcome, summary)))
         })?;
-
-    let encoded = {
-        let branch = entry
-            .branch(&commit_id)
-            .ok_or(EngineError::BadArgument("state"))?;
-        let mut meta =
-            BranchMeta::decode(branch.meta()).map_err(|e| EngineError::Mls(e.to_string()))?;
-        meta.after_local_commit(
-            branch.group(),
-            &group_id,
-            branch.epoch(),
-            &signer.member_key(),
-            op,
-        )
-        .map_err(|e| EngineError::Mls(e.to_string()))?;
-        meta.encode()
-    };
-    entry
-        .branch_mut(&commit_id)
-        .ok_or(EngineError::BadArgument("state"))?
-        .set_meta(encoded);
 
     Ok(CommitOut {
         content,
@@ -837,6 +876,23 @@ pub fn merge(
     }
     if summary.removes.contains(&signer.member_key()) {
         return Ok(MergeOutcome::Rejected("self_removed"));
+    }
+    // The plan certifies the leaves it saw on held branches, but the supplied
+    // KeyPackages are fresh leaves this Commit will install. Receivers reject
+    // an uncertified Add, so refuse to build a merge they would reject.
+    let group_id = entry.group_id();
+    let parsed = parse_key_packages(&OpenMlsRustCrypto::default(), key_packages)?;
+    for package in &parsed {
+        let leaf = package.leaf_node();
+        let Ok(identity) = crate::branch_meta::identity_of_leaf(leaf) else {
+            return Ok(MergeOutcome::Rejected("uncertified:leaf"));
+        };
+        let Ok((_, reduced)) = crate::branch_meta::reduced_leaf(&identity, leaf, &group_id) else {
+            return Ok(MergeOutcome::Rejected("uncertified:leaf"));
+        };
+        if !registry.is_active(&reduced) {
+            return Ok(MergeOutcome::Rejected("uncertified:leaf"));
+        }
     }
     let mut resolved = requested.to_vec();
     resolved.sort_by_key(|r| r.id);
@@ -1285,114 +1341,115 @@ pub fn apply_external_commit(
     let joiner = ctx.sender.clone();
     let commit = parsed.commit;
 
-    let result = entry.apply(&base_id, new_id, &resolves, move |group, provider| {
-        if group.epoch().as_u64() != target_epoch {
-            return Err(RegistryError::Rejected("mismatch:base"));
-        }
-        let before = group.members().count();
-        if group
-            .members()
-            .any(|m| member_of(&m.credential).is_ok_and(|key| key == joiner))
-        {
-            return Err(RegistryError::Rejected("joiner_has_leaf"));
-        }
-        let message = MlsMessageIn::tls_deserialize_exact(&commit)
-            .map_err(|e| RegistryError::Mls(format!("{e:?}")))?;
-        let protocol = ProtocolMessage::try_from(message)
-            .map_err(|_| RegistryError::Rejected("malformed:commit"))?;
-        let processed = group
-            .process_message(provider, protocol)
-            .map_err(|e| RegistryError::Mls(format!("{e:?}")))?;
-        let committer = member_of(processed.credential())
-            .map_err(|_| RegistryError::Rejected("malformed:credential"))?;
-        if committer != joiner {
-            return Err(RegistryError::Rejected("mismatch:sender"));
-        }
-        let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content() else {
-            return Err(RegistryError::Rejected("malformed:commit"));
-        };
-        if staged.remove_proposals().next().is_some() {
-            return Err(RegistryError::Rejected("external_remove"));
-        }
-        if staged.add_proposals().next().is_some() || staged.update_proposals().next().is_some() {
-            return Err(RegistryError::Rejected("malformed:commit"));
-        }
-        // `group_info` must be the GroupInfo for this Commit's resulting state,
-        // not merely one for the same group and epoch.
-        let path = staged
-            .update_path_leaf_node()
-            .ok_or(RegistryError::Rejected("mismatch:joiner"))?;
-        let identity = crate::branch_meta::identity_of_leaf(path)
-            .map_err(|_| RegistryError::Rejected("uncertified:leaf"))?;
-        if identity != joiner {
-            return Err(RegistryError::Rejected("uncertified:leaf"));
-        }
-        let (_, reduced) = crate::branch_meta::reduced_leaf(&identity, path, &group_id)
-            .map_err(|_| RegistryError::Rejected("uncertified:leaf"))?;
-        if !registry.is_active(&reduced) {
-            return Err(RegistryError::Rejected("uncertified:leaf"));
-        }
-        let key = OpenMlsSignaturePublicKey::from_signature_key(
-            path.signature_key().clone(),
-            group.ciphersuite().signature_algorithm(),
-        );
-        let info = verifiable
-            .verify(provider.crypto(), &key)
-            .map_err(|_| RegistryError::Rejected("mismatch:group_info"))?;
-        if info.group_context() != staged.group_context() {
-            return Err(RegistryError::Rejected("mismatch:group_info"));
-        }
-        group
-            .merge_staged_commit(provider, *staged)
-            .map_err(|e| RegistryError::Mls(format!("{e:?}")))?;
-        if group.epoch().as_u64() != new_epoch {
-            return Err(RegistryError::Rejected("mismatch:mls_epoch"));
-        }
-        let mine = group
-            .members()
-            .filter(|m| member_of(&m.credential).is_ok_and(|key| key == joiner))
-            .count();
-        if mine != 1 || group.members().count() != before + 1 {
-            return Err(RegistryError::Rejected("mismatch:joiner"));
-        }
-        summarize(group, group_id, new_id).map_err(|e| RegistryError::Mls(e.to_string()))
-    });
+    let result = entry.apply_with_meta(
+        &base_id,
+        Some(new_id),
+        &resolves,
+        move |group, provider, meta_bytes| {
+            if group.epoch().as_u64() != target_epoch {
+                return Err(RegistryError::Rejected("mismatch:base"));
+            }
+            let before = group.members().count();
+            if group
+                .members()
+                .any(|m| member_of(&m.credential).is_ok_and(|key| key == joiner))
+            {
+                return Err(RegistryError::Rejected("joiner_has_leaf"));
+            }
+            let message = MlsMessageIn::tls_deserialize_exact(&commit)
+                .map_err(|e| RegistryError::Mls(format!("{e:?}")))?;
+            let protocol = ProtocolMessage::try_from(message)
+                .map_err(|_| RegistryError::Rejected("malformed:commit"))?;
+            let processed = group
+                .process_message(provider, protocol)
+                .map_err(|e| RegistryError::Mls(format!("{e:?}")))?;
+            let committer = member_of(processed.credential())
+                .map_err(|_| RegistryError::Rejected("malformed:credential"))?;
+            if committer != joiner {
+                return Err(RegistryError::Rejected("mismatch:sender"));
+            }
+            let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content()
+            else {
+                return Err(RegistryError::Rejected("malformed:commit"));
+            };
+            if staged.remove_proposals().next().is_some() {
+                return Err(RegistryError::Rejected("external_remove"));
+            }
+            if staged.add_proposals().next().is_some() || staged.update_proposals().next().is_some()
+            {
+                return Err(RegistryError::Rejected("malformed:commit"));
+            }
+            // `group_info` must be the GroupInfo for this Commit's resulting state,
+            // not merely one for the same group and epoch.
+            let path = staged
+                .update_path_leaf_node()
+                .ok_or(RegistryError::Rejected("mismatch:joiner"))?;
+            let identity = crate::branch_meta::identity_of_leaf(path)
+                .map_err(|_| RegistryError::Rejected("uncertified:leaf"))?;
+            if identity != joiner {
+                return Err(RegistryError::Rejected("uncertified:leaf"));
+            }
+            let (_, reduced) = crate::branch_meta::reduced_leaf(&identity, path, &group_id)
+                .map_err(|_| RegistryError::Rejected("uncertified:leaf"))?;
+            if !registry.is_active(&reduced) {
+                return Err(RegistryError::Rejected("uncertified:leaf"));
+            }
+            let key = OpenMlsSignaturePublicKey::from_signature_key(
+                path.signature_key().clone(),
+                group.ciphersuite().signature_algorithm(),
+            );
+            let info = verifiable
+                .verify(provider.crypto(), &key)
+                .map_err(|_| RegistryError::Rejected("mismatch:group_info"))?;
+            if info.group_context() != staged.group_context() {
+                return Err(RegistryError::Rejected("mismatch:group_info"));
+            }
+            group
+                .merge_staged_commit(provider, *staged)
+                .map_err(|e| RegistryError::Mls(format!("{e:?}")))?;
+            if group.epoch().as_u64() != new_epoch {
+                return Err(RegistryError::Rejected("mismatch:mls_epoch"));
+            }
+            let mine = group
+                .members()
+                .filter(|m| member_of(&m.credential).is_ok_and(|key| key == joiner))
+                .count();
+            if mine != 1 || group.members().count() != before + 1 {
+                return Err(RegistryError::Rejected("mismatch:joiner"));
+            }
+            let summary = summarize(group, group_id, new_id)
+                .map_err(|e| RegistryError::Mls(e.to_string()))?;
+            let mut meta =
+                BranchMeta::decode(meta_bytes).map_err(|e| RegistryError::Mls(e.to_string()))?;
+            meta.after_external_commit(group, &group_id, new_epoch, &joiner)
+                .map_err(|e| RegistryError::Mls(e.to_string()))?;
+            *meta_bytes = meta.encode();
+            Ok((new_id, summary))
+        },
+    );
 
-    finish_apply(entry, result, group_id, new_id, |meta, branch| {
-        meta.after_external_commit(branch.group(), &group_id, new_epoch, &ctx.sender)
-    })
+    finish_apply(entry, result, group_id, new_id)
 }
 
-/// Turn a registry apply result into an [`ApplyOutcome`], folding the applied
-/// Commit into the new branch's metadata with `update_meta` on success.
+/// Turn a registry apply result into an [`ApplyOutcome`].
+///
+/// Metadata is folded into the new branch inside the registry's copy, before
+/// installation, so a failure cannot leave an installed branch without it.
 fn finish_apply(
     entry: &mut GroupEntry,
     result: Result<GroupSummary, RegistryError>,
     group_id: [u8; 32],
     new_id: [u8; 32],
-    update_meta: impl FnOnce(&mut BranchMeta, &HeldBranch) -> Result<(), MergeError>,
 ) -> Result<ApplyOutcome, EngineError> {
     Ok(match result {
-        Ok(summary) => {
-            let encoded = {
-                let branch = entry
-                    .branch(&new_id)
-                    .ok_or(EngineError::BadArgument("state"))?;
-                let mut meta = BranchMeta::decode(branch.meta())
-                    .map_err(|e| EngineError::Mls(e.to_string()))?;
-                update_meta(&mut meta, branch).map_err(|e| EngineError::Mls(e.to_string()))?;
-                meta.encode()
-            };
-            entry
-                .branch_mut(&new_id)
-                .ok_or(EngineError::BadArgument("state"))?
-                .set_meta(encoded);
-            ApplyOutcome::Applied(summary)
-        }
+        Ok(summary) => ApplyOutcome::Applied(summary),
         Err(RegistryError::AlreadyHeld) => {
             let held = entry
                 .branch(&new_id)
                 .ok_or(EngineError::BadArgument("state"))?;
+            // A held branch must already carry its metadata; an empty or
+            // undecodable value means the earlier install did not complete.
+            BranchMeta::decode(held.meta()).map_err(|e| EngineError::Mls(e.to_string()))?;
             ApplyOutcome::Applied(summarize(held.group(), group_id, new_id)?)
         }
         Err(RegistryError::MissingBase) => ApplyOutcome::Deferred("missing_base_state"),
@@ -1454,6 +1511,38 @@ fn apply_event(
     };
     let base_epoch = parsed.base.id.mls_epoch;
     let target_epoch = parsed.mls_epoch();
+    let group_info = match MlsMessageIn::tls_deserialize_exact(&parsed.group_info) {
+        Ok(message) => match message.extract() {
+            MlsMessageBodyIn::GroupInfo(info) => info,
+            _ => return Ok(ApplyOutcome::Rejected("mismatch:group_info")),
+        },
+        Err(_) => return Ok(ApplyOutcome::Rejected("mismatch:group_info")),
+    };
+    if group_info.group_id().as_slice() != group_id.as_slice()
+        || group_info.epoch().as_u64() != target_epoch
+    {
+        return Ok(ApplyOutcome::Rejected("mismatch:group_info"));
+    }
+    // Replays do not have a base state to reprocess against (for example, a
+    // newly joined member only holds the result of the Add). Verify the signed
+    // GroupInfo against that held result and ensure its signer is `ctx.sender`
+    // before treating the event as idempotently applied.
+    if let Some(held) = entry.branch(&new_id) {
+        let summary = match verify_commit_group_info(
+            held.group(),
+            held.provider(),
+            &group_info,
+            &ctx.sender,
+            None,
+        ) {
+            Ok(()) => summarize(held.group(), group_id, new_id)?,
+            Err(RegistryError::Rejected(reason)) => {
+                return Ok(ApplyOutcome::Rejected(reason));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        return Ok(ApplyOutcome::Applied(summary));
+    }
     let commit = parsed.commit;
     let sender = ctx.sender.clone();
     let mut adds: Vec<KeyPackage> = Vec::new();
@@ -1461,103 +1550,121 @@ fn apply_event(
     let mut removes: Vec<usize> = Vec::new();
     let mut update_path: Option<LeafNode> = None;
 
-    let result = entry.apply(&base_id, new_id, &resolves, |group, provider| {
-        if group.epoch().as_u64() != base_epoch {
-            return Err(RegistryError::Rejected("mismatch:base"));
-        }
-        let message = MlsMessageIn::tls_deserialize_exact(&commit)
-            .map_err(|e| RegistryError::Mls(format!("{e:?}")))?;
-        let protocol = ProtocolMessage::try_from(message)
-            .map_err(|_| RegistryError::Rejected("malformed:commit"))?;
-        let processed = group
-            .process_message(provider, protocol)
-            .map_err(|e| RegistryError::Mls(format!("{e:?}")))?;
-        let committer = member_of(processed.credential())
-            .map_err(|_| RegistryError::Rejected("malformed:credential"))?;
-        if committer != sender {
-            return Err(RegistryError::Rejected("mismatch:sender"));
-        }
-        let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content() else {
-            return Err(RegistryError::Rejected("malformed:commit"));
-        };
-        adds.extend(
-            staged
-                .add_proposals()
-                .map(|proposal| proposal.add_proposal().key_package().clone()),
-        );
-        updates.extend(
-            staged
-                .update_proposals()
-                .map(|proposal| proposal.update_proposal().leaf_node().clone()),
-        );
-        removes.extend(
-            staged
-                .remove_proposals()
-                .map(|proposal| proposal.remove_proposal().removed().usize()),
-        );
-        update_path = staged.update_path_leaf_node().cloned();
-        if registry.is_none() && !adds.is_empty() {
-            return Err(RegistryError::Rejected("uncertified:registry_required"));
-        }
-        if registry.is_none() {
-            for leaf in updates.iter().chain(update_path.iter()) {
-                if crate::branch_meta::identity_of_leaf(leaf).as_ref() != Ok(&sender) {
-                    return Err(RegistryError::Rejected("uncertified:leaf"));
+    let result = entry.apply_with_meta(
+        &base_id,
+        Some(new_id),
+        &resolves,
+        |group, provider, meta_bytes| {
+            if group.epoch().as_u64() != base_epoch {
+                return Err(RegistryError::Rejected("mismatch:base"));
+            }
+            let message = MlsMessageIn::tls_deserialize_exact(&commit)
+                .map_err(|e| RegistryError::Mls(format!("{e:?}")))?;
+            let protocol = ProtocolMessage::try_from(message)
+                .map_err(|_| RegistryError::Rejected("malformed:commit"))?;
+            let processed = group
+                .process_message(provider, protocol)
+                .map_err(|e| RegistryError::Mls(format!("{e:?}")))?;
+            let committer = member_of(processed.credential())
+                .map_err(|_| RegistryError::Rejected("malformed:credential"))?;
+            if committer != sender {
+                return Err(RegistryError::Rejected("mismatch:sender"));
+            }
+            let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content()
+            else {
+                return Err(RegistryError::Rejected("malformed:commit"));
+            };
+            adds.extend(
+                staged
+                    .add_proposals()
+                    .map(|proposal| proposal.add_proposal().key_package().clone()),
+            );
+            updates.extend(
+                staged
+                    .update_proposals()
+                    .map(|proposal| proposal.update_proposal().leaf_node().clone()),
+            );
+            removes.extend(
+                staged
+                    .remove_proposals()
+                    .map(|proposal| proposal.remove_proposal().removed().usize()),
+            );
+            update_path = staged.update_path_leaf_node().cloned();
+            if registry.is_none() && !adds.is_empty() {
+                return Err(RegistryError::Rejected("uncertified:registry_required"));
+            }
+            if registry.is_none() {
+                for leaf in updates.iter().chain(update_path.iter()) {
+                    if crate::branch_meta::identity_of_leaf(leaf).as_ref() != Ok(&sender) {
+                        return Err(RegistryError::Rejected("uncertified:leaf"));
+                    }
                 }
             }
-        }
-        if let Some(registry) = registry {
-            let installed = adds
-                .iter()
-                .map(KeyPackage::leaf_node)
-                .chain(updates.iter())
-                .chain(update_path.as_ref());
-            for leaf in installed {
-                let Ok(identity) = crate::branch_meta::identity_of_leaf(leaf) else {
-                    return Err(RegistryError::Rejected("uncertified:leaf"));
-                };
-                let Ok((_, reduced)) = crate::branch_meta::reduced_leaf(&identity, leaf, &group_id)
-                else {
-                    return Err(RegistryError::Rejected("uncertified:leaf"));
-                };
-                if !registry.is_active(&reduced) {
-                    return Err(RegistryError::Rejected("uncertified:leaf"));
+            if let Some(registry) = registry {
+                let installed = adds
+                    .iter()
+                    .map(KeyPackage::leaf_node)
+                    .chain(updates.iter())
+                    .chain(update_path.as_ref());
+                for leaf in installed {
+                    let Ok(identity) = crate::branch_meta::identity_of_leaf(leaf) else {
+                        return Err(RegistryError::Rejected("uncertified:leaf"));
+                    };
+                    let Ok((_, reduced)) =
+                        crate::branch_meta::reduced_leaf(&identity, leaf, &group_id)
+                    else {
+                        return Err(RegistryError::Rejected("uncertified:leaf"));
+                    };
+                    if !registry.is_active(&reduced) {
+                        return Err(RegistryError::Rejected("uncertified:leaf"));
+                    }
                 }
             }
-        }
-        group
-            .merge_staged_commit(provider, *staged)
-            .map_err(|e| RegistryError::Mls(format!("{e:?}")))?;
-        if group.epoch().as_u64() != target_epoch {
-            return Err(RegistryError::Rejected("mismatch:mls_epoch"));
-        }
-        let summary =
-            summarize(group, group_id, new_id).map_err(|e| RegistryError::Mls(e.to_string()))?;
-        if let Some(expected) = &expected_members {
-            let actual: BTreeSet<MemberId> = summary
-                .members
-                .iter()
-                .map(crate::branch_meta::member_id_from_key)
-                .collect();
-            if &actual != expected {
-                return Err(RegistryError::Rejected("mismatch:plan"));
+            let expected_context = staged.group_context().clone();
+            group
+                .merge_staged_commit(provider, *staged)
+                .map_err(|e| RegistryError::Mls(format!("{e:?}")))?;
+            verify_commit_group_info(
+                group,
+                provider,
+                &group_info,
+                &sender,
+                Some(&expected_context),
+            )?;
+            if group.epoch().as_u64() != target_epoch {
+                return Err(RegistryError::Rejected("mismatch:mls_epoch"));
             }
-        }
-        Ok(summary)
-    });
+            let summary = summarize(group, group_id, new_id)
+                .map_err(|e| RegistryError::Mls(e.to_string()))?;
+            if let Some(expected) = &expected_members {
+                let actual: BTreeSet<MemberId> = summary
+                    .members
+                    .iter()
+                    .map(crate::branch_meta::member_id_from_key)
+                    .collect();
+                if &actual != expected {
+                    return Err(RegistryError::Rejected("mismatch:plan"));
+                }
+            }
+            let mut meta =
+                BranchMeta::decode(meta_bytes).map_err(|e| RegistryError::Mls(e.to_string()))?;
+            meta.after_remote_commit(&crate::branch_meta::RemoteCommit {
+                group,
+                group_id: &group_id,
+                epoch: target_epoch,
+                sender: &sender,
+                adds: &adds,
+                updates: &updates,
+                removes: &removes,
+                update_path: update_path.as_ref(),
+            })
+            .map_err(|e| RegistryError::Mls(e.to_string()))?;
+            *meta_bytes = meta.encode();
+            Ok((new_id, summary))
+        },
+    );
 
-    finish_apply(entry, result, group_id, new_id, |meta, branch| {
-        meta.after_remote_commit(&crate::branch_meta::RemoteCommit {
-            group: branch.group(),
-            group_id: &group_id,
-            epoch: target_epoch,
-            sender: &sender,
-            adds: &adds,
-            updates: &updates,
-            removes: &removes,
-            update_path: update_path.as_ref(),
-        })
-    })
+    finish_apply(entry, result, group_id, new_id)
 }
 
 /// The result of planning a merge over locally held states.
@@ -1589,7 +1696,11 @@ pub fn plan_merge(
 ) -> Result<PlanOutcome, EngineError> {
     let group_id = entry.group_id();
     let mut held: BTreeMap<ExtremityId, Branch> = BTreeMap::new();
-    for (commit_id, branch) in entry.branches() {
+    let mut requested_ids = Vec::with_capacity(requested.len());
+    for commit_id in requested {
+        let Some(branch) = entry.branch(commit_id) else {
+            return Ok(PlanOutcome::Deferred("missing_base_state"));
+        };
         if branch.meta().is_empty() {
             return Err(EngineError::Mls(
                 "held branch is missing DMLS metadata".to_owned(),
@@ -1597,18 +1708,12 @@ pub fn plan_merge(
         }
         let meta =
             BranchMeta::decode(branch.meta()).map_err(|e| EngineError::Mls(e.to_string()))?;
+        let extremity = ExtremityId::new(branch.epoch(), *commit_id);
         held.insert(
-            ExtremityId::new(branch.epoch(), *commit_id),
+            extremity,
             meta.to_branch(*commit_id, branch.epoch(), branch.resolves().clone()),
         );
-    }
-
-    let mut requested_ids = Vec::with_capacity(requested.len());
-    for commit_id in requested {
-        match held.keys().find(|ext| ext.commit_id == *commit_id) {
-            Some(ext) => requested_ids.push(*ext),
-            None => return Ok(PlanOutcome::Deferred("missing_base_state")),
-        }
+        requested_ids.push(extremity);
     }
 
     let verify = |leaf: &crate::tree::LeafNode, _index: Option<usize>, for_update: bool| {
@@ -2292,6 +2397,50 @@ mod tests {
         assert!(summary.members.contains(&alice.member_key()));
         assert!(summary.members.contains(&bob.member_key()));
         assert!(!summary.members.contains(&carol));
+    }
+
+    #[test]
+    fn already_held_commit_rechecks_sender_and_group_info() {
+        let alice = signer(ALICE, "ALICE1", 1);
+        let bob = signer(BOB, "BOB1", 2);
+        let carol = signer(CAROL, "CAROL1", 3);
+        let group_id = wire::group_id(ROOM);
+        let mut entry = alice_entry(&alice, group_id);
+        let genesis = ExtremityRef::genesis(&group_id);
+        let (bob_kp, _) = package_bytes(&bob);
+        let (carol_kp, _) = package_bytes(&carol);
+        let bob_add = commit_add(&mut entry, &alice, &genesis, &bob_kp).unwrap();
+        let carol_add = commit_add(&mut entry, &alice, &genesis, &carol_kp).unwrap();
+        let ctx = |sender: &Signer| ApplyCtx {
+            sender: sender.member_key(),
+            ancestors: BTreeSet::new(),
+        };
+
+        assert!(matches!(
+            apply_commit(
+                &mut entry,
+                wire::COMMIT_EVENT,
+                &bob_add.content,
+                &ctx(&alice)
+            )
+            .unwrap(),
+            ApplyOutcome::Applied(_)
+        ));
+        assert_eq!(
+            apply_commit(&mut entry, wire::COMMIT_EVENT, &bob_add.content, &ctx(&bob)).unwrap(),
+            ApplyOutcome::Rejected("mismatch:sender")
+        );
+
+        let mut stale_info = bob_add.content.clone();
+        let other_info = carol_add.content.get("group_info").unwrap().clone();
+        stale_info
+            .as_object_mut()
+            .unwrap()
+            .insert("group_info".to_owned(), other_info);
+        assert_eq!(
+            apply_commit(&mut entry, wire::COMMIT_EVENT, &stale_info, &ctx(&alice)).unwrap(),
+            ApplyOutcome::Rejected("mismatch:group_info")
+        );
     }
 
     #[test]

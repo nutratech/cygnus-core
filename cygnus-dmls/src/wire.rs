@@ -1,7 +1,8 @@
 //! Matrix transport constants and identifier derivations for DMLS.
 //!
-//! The event schemas and rules are specified in MSC00FD
-//! (`proposals/00FD-dmls-matrix-transport.md`). This module owns the parts that
+//! The event schemas and rules are specified in MSC00FD; the checked-in
+//! [`DMLS WASM API notes`](../../res/dmls-wasm-api.md) describe this
+//! implementation's transport interface. This module owns the parts that
 //! every implementation must compute identically: the event type names, the
 //! capability flag in `m.room.create`, and the domain-separated BLAKE3
 //! identifiers.
@@ -135,9 +136,9 @@ pub fn room_uses_dmls(create_content: &Value) -> bool {
 
 /// A `"<principal>:<device_id>"` member key used in `plan` metadata.
 ///
-/// The principal never contains `:`, so the split is at the first colon and a
-/// device ID may itself contain colons. This is the same pair as
-/// [`crate::MemberIdentity`], but in the compact transport form.
+/// The principal and device ID cannot contain `:`, so the first colon is the
+/// only separator. This is the same pair as [`crate::MemberIdentity`], but in
+/// the compact transport form.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MemberKey {
     /// Canonical user principal.
@@ -152,7 +153,9 @@ impl MemberKey {
     /// # Errors
     ///
     /// Returns [`WireError::MemberKey`] if the value has no colon, the
-    /// principal is not a canonical user principal, or the device ID is empty.
+    /// principal is not a canonical user principal, or the device ID does not
+    /// satisfy `MemberIdentity`'s grammar (1–255 ASCII alphanumeric, `_`, or
+    /// `-` characters).
     pub fn parse(value: &str) -> Result<Self, WireError> {
         let (principal, device_id) = value.split_once(':').ok_or(WireError::MemberKey)?;
         let parsed = Principal::parse(principal).map_err(|_| WireError::MemberKey)?;
@@ -221,6 +224,10 @@ mod tests {
     #[test]
     fn reboot_group_id_binds_both_inputs() {
         let (a, b) = ([1_u8; 32], [2_u8; 32]);
+        assert_eq!(
+            hex::encode(reboot_group_id(&a, &b)),
+            "ee27c127bcc6834778e0a93f37faadf09dd98d835dc9d10bf3dbccb183c9c776"
+        );
         assert_ne!(reboot_group_id(&a, &b), reboot_group_id(&b, &a));
         assert_ne!(reboot_group_id(&a, &b), reboot_group_id(&a, &a));
         assert_ne!(reboot_group_id(&a, &b), group_id("x"));

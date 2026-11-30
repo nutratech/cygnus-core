@@ -179,6 +179,10 @@ impl HeldBranch {
         &self.group
     }
 
+    pub(crate) fn provider(&self) -> &OpenMlsRustCrypto {
+        &self.provider
+    }
+
     /// Opaque per-branch metadata the apply layer persists beside the group:
     /// the parts of a merge `Branch` that cannot be derived from an `MlsGroup`
     /// (`parent_transcript_hash`, retained `removed` leaves, `external_joiners`).
@@ -314,7 +318,8 @@ impl GroupEntry {
         self.branches.get(commit_id)
     }
 
-    /// A held branch, for engine metadata updates after a successful mutation.
+    /// A held branch, for tests that construct corrupt metadata states.
+    #[cfg(test)]
     pub(crate) fn branch_mut(&mut self, commit_id: &[u8; 32]) -> Option<&mut HeldBranch> {
         self.branches.get_mut(commit_id)
     }
@@ -357,7 +362,7 @@ impl GroupEntry {
     pub fn insert_root(
         &mut self,
         commit_id: [u8; 32],
-        branch: HeldBranch,
+        mut branch: HeldBranch,
     ) -> Result<(), RegistryError> {
         if group_id_of(&branch.group)? != self.group_id {
             return Err(RegistryError::WrongGroup);
@@ -367,6 +372,9 @@ impl GroupEntry {
         }
         if self.tips.len() + 1 > MAX_HELD_EXTREMITIES {
             return Err(RegistryError::ExtremityCap(self.tips.len() + 1));
+        }
+        if branch.meta.is_empty() {
+            branch.meta = crate::branch_meta::BranchMeta::default().encode();
         }
         let next_seq = self.next_seq()?;
         self.install(commit_id, branch, true);
@@ -412,6 +420,29 @@ impl GroupEntry {
         resolves: &BTreeSet<[u8; 32]>,
         f: impl FnOnce(&mut MlsGroup, &OpenMlsRustCrypto) -> Result<([u8; 32], T), RegistryError>,
     ) -> Result<T, RegistryError> {
+        self.apply_with_meta(base, known_new, resolves, |group, provider, _meta| {
+            f(group, provider)
+        })
+    }
+
+    /// Like [`Self::apply_with`], with access to the new branch's metadata
+    /// bytes before installation.
+    ///
+    /// `f` runs on a copy with the base metadata still in place; it may replace
+    /// those bytes in the third argument. The branch is installed only after
+    /// both `f` and the metadata write succeed, so a metadata failure leaves
+    /// the entry untouched.
+    pub(crate) fn apply_with_meta<T>(
+        &mut self,
+        base: &[u8; 32],
+        known_new: Option<[u8; 32]>,
+        resolves: &BTreeSet<[u8; 32]>,
+        f: impl FnOnce(
+            &mut MlsGroup,
+            &OpenMlsRustCrypto,
+            &mut Vec<u8>,
+        ) -> Result<([u8; 32], T), RegistryError>,
+    ) -> Result<T, RegistryError> {
         if known_new.is_some_and(|id| self.branches.contains_key(&id)) {
             return Err(RegistryError::AlreadyHeld);
         }
@@ -431,8 +462,10 @@ impl GroupEntry {
         }
 
         let mut copy = base_branch.fork()?;
-        let (group, provider) = copy.parts_mut();
-        let (new_commit_id, out) = f(group, provider)?;
+        let (new_commit_id, out) = {
+            let (group, provider) = (&mut copy.group, &copy.provider);
+            f(group, provider, &mut copy.meta)?
+        };
         if self.branches.contains_key(&new_commit_id) {
             return Err(RegistryError::AlreadyHeld);
         }
@@ -493,6 +526,26 @@ impl GroupEntry {
                 out.extend_from_slice(&r.mls_epoch.to_be_bytes());
                 out.extend_from_slice(&r.commit_id);
             }
+            // Check storage size before cloning the snapshot. A corrupt or
+            // unexpectedly large in-memory state must not force an unbounded
+            // temporary allocation just to discover it exceeds the blob cap.
+            let storage_bytes = {
+                let values = branch
+                    .provider
+                    .storage()
+                    .values
+                    .read()
+                    .expect("storage lock");
+                values.iter().fold(4_usize, |total, (key, value)| {
+                    total
+                        .saturating_add(8)
+                        .saturating_add(key.len())
+                        .saturating_add(value.len())
+                })
+            };
+            if out.len().saturating_add(storage_bytes).saturating_add(32) > MAX_BLOB_BYTES {
+                return Err(RegistryError::BadState("export exceeds maximum blob size"));
+            }
             let entries = snapshot(&branch.provider);
             put_len(&mut out, entries.len());
             for (k, v) in entries {
@@ -543,10 +596,8 @@ impl GroupEntry {
         for _ in 0..count {
             let commit_id: [u8; 32] = r.array()?;
             let meta = r.bytes()?.to_vec();
-            if !meta.is_empty() {
-                crate::branch_meta::BranchMeta::decode(&meta)
-                    .map_err(|_| RegistryError::BadState("invalid branch metadata"))?;
-            }
+            crate::branch_meta::BranchMeta::decode(&meta)
+                .map_err(|_| RegistryError::BadState("invalid branch metadata"))?;
             match r.array::<1>()?[0] {
                 0 => {}
                 1 => {
@@ -760,7 +811,9 @@ impl Registry {
     ///
     /// # Errors
     ///
-    /// [`RegistryError::UnknownGroup`].
+    /// [`RegistryError::UnknownGroup`] if the group is not loaded, or
+    /// [`RegistryError::BadState`] if the serialized entry exceeds the blob
+    /// size limit.
     pub fn export(&self, group_id: &[u8; 32]) -> Result<Vec<u8>, RegistryError> {
         self.groups
             .get(group_id)
@@ -879,12 +932,12 @@ mod tests {
     fn json_contains_seed(value: &Value, seed: &[u8]) -> bool {
         match value {
             Value::Array(items) => {
-                (items.len() == seed.len()
-                    && items
+                items.windows(seed.len()).any(|window| {
+                    window
                         .iter()
                         .zip(seed)
-                        .all(|(item, byte)| item.as_u64() == Some(u64::from(*byte))))
-                    || items.iter().any(|item| json_contains_seed(item, seed))
+                        .all(|(item, byte)| item.as_u64() == Some(u64::from(*byte)))
+                }) || items.iter().any(|item| json_contains_seed(item, seed))
             }
             Value::Object(object) => object.values().any(|item| json_contains_seed(item, seed)),
             _ => false,
@@ -897,6 +950,21 @@ mod tests {
                 .ok()
                 .and_then(|text| Value::parse(text).ok())
                 .is_some_and(|value| json_contains_seed(&value, seed))
+            || bytes.iter().enumerate().any(|(start, byte)| {
+                if *byte != b'[' {
+                    return false;
+                }
+                let Some(end) = bytes[start..]
+                    .iter()
+                    .position(|candidate| *candidate == b']')
+                    .map(|offset| start + offset + 1)
+                else {
+                    return false;
+                };
+                Value::parse(std::str::from_utf8(&bytes[start..end]).unwrap_or_default())
+                    .ok()
+                    .is_some_and(|value| json_contains_seed(&value, seed))
+            })
     }
 
     #[test]
@@ -913,11 +981,41 @@ mod tests {
 
     #[test]
     fn export_import_export_is_byte_identical_and_seed_free() {
-        let (branch, _) = new_group(0x5A);
+        let (branch, signer) = new_group(0x5A);
         let mut entry = GroupEntry::new(GID);
         entry.insert_root([1; 32], branch).unwrap();
         let blob = entry.export().unwrap();
-        assert!(!leaks_seed(&blob, &[0x5A; 32]), "device seed leaked");
+        let seed = [0x5A; 32];
+        assert!(!leaks_seed(&blob, &seed), "device seed leaked");
+        // Inspect the provider's own key/value entries: the binary blob framing
+        // can hide a seed embedded in a storage value, which is exactly what
+        // this test protects against.
+        let branch = entry.branch(&[1; 32]).unwrap();
+        for (key, value) in snapshot(branch.provider()) {
+            assert!(
+                !leaks_seed(&key, &seed) && !leaks_seed(&value, &seed),
+                "device seed leaked into provider storage"
+            );
+        }
+        let json_array = format!(
+            "[{}]",
+            seed.iter().map(u8::to_string).collect::<Vec<_>>().join(",")
+        );
+        assert!(leaks_seed(json_array.as_bytes(), &seed));
+        let mut embedded_array = vec![0, 1, 2];
+        embedded_array.extend_from_slice(json_array.as_bytes());
+        embedded_array.extend_from_slice(&[3, 4]);
+        assert!(leaks_seed(&embedded_array, &seed));
+        // Positive control: a provider that stores its signer contains the
+        // seed in JSON form, which the per-value check must detect.
+        let positive = OpenMlsRustCrypto::default();
+        signer.store(positive.storage()).unwrap();
+        assert!(
+            snapshot(&positive)
+                .iter()
+                .any(|(_, value)| leaks_seed(value, &seed)),
+            "seed-detection control did not detect a stored signer"
+        );
         let again = GroupEntry::import(&blob).unwrap();
         assert_eq!(again.export().unwrap(), blob);
         assert_eq!(again.seq(), 1);

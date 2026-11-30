@@ -33,8 +33,8 @@ exercised by the Rust tests. Appendix B/C and DMLS reference models and fixtures
 are vendored under `tests/vectors/` and `tools/reference_models/`;
 `tools/reference_models/check.py` runs the upstream oracles. P1–P5 auth,
 including the relay and retired-key scenarios, is covered. All 53 PDU checks are
-covered (see [`res/conformance.md`](res/conformance.md)). See
-[`res/client-integration.md`](res/client-integration.md) for the split between
+covered (see [`docs/conformance.md`](docs/conformance.md)). See
+[`docs/client-integration.md`](docs/client-integration.md) for the split between
 core APIs, existing `cygnus-wasm` exports, and remaining SDK integration work.
 The wasm crate exposes verification and client-side signing steps (identity
 bootstrap response checks, device certificates, event signing, and user-chain

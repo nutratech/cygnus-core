@@ -90,7 +90,7 @@ pub fn parse_registry_json(input: &str) -> Result<DeviceRootRegistry, &'static s
         let device = registry
             .certify(principal, certificate)
             .map_err(|_| "registry_certificate")?;
-        if !device_keys.insert(device.device_key) {
+        if !device_keys.insert((device.device_key, device.self_signing_key)) {
             return Err("registry_duplicate_device_key");
         }
     }
@@ -109,6 +109,8 @@ pub fn parse_registry_json(input: &str) -> Result<DeviceRootRegistry, &'static s
 fn field_error(name: &'static str) -> &'static str {
     match name {
         "masterKeys" => "registry_master_keys",
+        "roots" => "registry_roots",
+        "certificates" => "registry_certificates",
         "principal" => "registry_principal",
         "key" => "registry_key",
         "userEpochHeight" => "registry_user_epoch_height",

@@ -363,10 +363,8 @@ fn phase_concurrent_merge(n: usize, m: usize, packages: &mut Vec<Package>) {
         millis(concurrent.elapsed())
     );
 
-    let mut registry_cache = None;
-    let registry = registry(n, &mut registry_cache);
     let planned = Instant::now();
-    let outcome = engine::plan_merge(&entry, &tips, registry).unwrap();
+    let outcome = engine::plan_merge(&entry, &tips, join_registry).unwrap();
     let planned = planned.elapsed();
     match outcome {
         engine::PlanOutcome::Planned(plan) => println!(

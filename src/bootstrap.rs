@@ -232,7 +232,8 @@ pub fn server_genesis(
 /// # Errors
 /// Returns [`Error::Commitment`] when `current` does not match the parent's
 /// commitment, [`Error::Successor`] when the master key changes or the parent
-/// is not a user link, and propagates encoding and signing errors.
+/// is not a user link or `next` uses the same public key as the revealed
+/// rotation key, and propagates encoding and signing errors.
 pub fn user_successor(
     parent: &Link,
     current: &RotationKey,
@@ -274,7 +275,8 @@ pub fn user_successor(
 ///
 /// # Errors
 /// Returns [`Error::Commitment`] when `current` does not match the parent's
-/// commitment, [`Error::Successor`] when the parent is not a server link, and
+/// commitment, [`Error::Successor`] when the parent is not a server link or
+/// `next` uses the same public key as the revealed rotation key, and
 /// propagates encoding and signing errors.
 pub fn server_successor(
     parent: &Link,
@@ -300,6 +302,11 @@ pub fn server_successor(
 
 /// Build a successor body, checking the parent's rotation commitment and that
 /// the height does not overflow.
+///
+/// # Errors
+/// Returns [`Error::Commitment`] when `current` does not match the parent's
+/// commitment, [`Error::Successor`] when `next` uses the same public key as
+/// `current`, and [`Error::Field`] when the height overflows.
 fn successor_body(
     parent: &Link,
     current: &RotationKey,

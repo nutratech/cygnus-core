@@ -99,6 +99,7 @@ impl BranchMeta {
         epoch: u64,
         signer: &MemberKey,
         op: &crate::engine::CommitOp,
+        has_update_path: bool,
     ) -> Result<(), MergeError> {
         match op {
             crate::engine::CommitOp::Add(_)
@@ -138,9 +139,13 @@ impl BranchMeta {
             crate::engine::CommitOp::SelfUpdate => {}
         }
 
-        // Every Commit rotates its sender's own leaf through the UpdatePath.
-        if let Some(own_leaf) = group.own_leaf_node() {
-            self.replace_update(group, group_id, epoch, signer, own_leaf)?;
+        // A Commit updates its sender's own leaf only when it carries an
+        // UpdatePath. Receivers apply the path under the same condition, so
+        // both sides derive identical metadata for the epoch.
+        if has_update_path {
+            if let Some(own_leaf) = group.own_leaf_node() {
+                self.replace_update(group, group_id, epoch, signer, own_leaf)?;
+            }
         }
         Ok(())
     }
@@ -246,13 +251,9 @@ impl BranchMeta {
         let (member_id, mut reduced) = reduced_leaf(&identity, leaf, group_id)?;
         reduced.source = LeafSource::KeyPackage;
         self.removed.remove(&member_id);
-        if self
-            .members
-            .get(&member_id)
-            .is_none_or(|record| record.origin != LeafOrigin::ExternalCommit)
-        {
-            self.external_joiners.remove(&member_id);
-        }
+        // This record is an Add, not the external commit that may have
+        // installed an earlier leaf for the same member.
+        self.external_joiners.remove(&member_id);
         self.members.insert(
             member_id,
             LeafRecord::new(reduced)
@@ -359,8 +360,8 @@ pub(crate) fn identity_of_leaf(leaf: &LeafNode) -> Result<MemberKey, MergeError>
     let identity = MemberIdentity::from_credential_bytes(basic.identity())
         .map_err(|_| MergeError::Invalid("leaf identity is not a Cygnus member"))?;
     Ok(MemberKey {
-        principal: identity.principal,
-        device_id: identity.device_id,
+        principal: identity.principal().to_owned(),
+        device_id: identity.device_id().to_owned(),
     })
 }
 
@@ -373,13 +374,13 @@ fn leaf_from_member(
     let identity = MemberIdentity::from_credential_bytes(basic.identity())
         .map_err(|_| MergeError::Invalid("member identity is not a Cygnus member"))?;
     let member_id = MemberId::new(
-        identity.principal.as_bytes().to_vec(),
-        identity.device_id.clone(),
+        identity.principal().as_bytes().to_vec(),
+        identity.device_id().to_owned(),
     );
     Ok((
         member_id,
         ReducedLeaf {
-            identity: format!("{}:{}", identity.principal, identity.device_id).into_bytes(),
+            identity: format!("{}:{}", identity.principal(), identity.device_id()).into_bytes(),
             encryption_key: member
                 .encryption_key
                 .tls_serialize_detached()

@@ -31,6 +31,8 @@ jobs:
         run: |
           test -s target/doc/cygnus_core/index.html
           test -s target/doc/cygnus_dmls/index.html
+          test -s target/doc/cygnus_log/index.html
+          test -s target/doc/cygnus_wasm/index.html
           cp -a target/doc _site
           cat > _site/index.html <<'EOF'
           <!doctype html>
@@ -38,6 +40,8 @@ jobs:
           <body><h1>Cygnus Rust API</h1><ul>
           <li><a href="cygnus_core/">cygnus-core</a></li>
           <li><a href="cygnus_dmls/">cygnus-dmls</a></li>
+          <li><a href="cygnus_log/">cygnus-log</a></li>
+          <li><a href="cygnus_wasm/">cygnus-wasm</a></li>
           </ul></body></html>
           EOF
           test -s _site/index.html

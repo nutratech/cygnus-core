@@ -359,7 +359,8 @@ pub enum Authorized {
 /// under its own ID.
 ///
 /// # Errors
-/// [`RezzyError::Parse`] when the event cannot be hashed or its `auth_events`
+/// [`RezzyError::Parse`] when the event cannot be hashed, its embedded
+/// `event_id` is missing or differs from the supplied ID, or its `auth_events`
 /// cannot be represented, [`RezzyError::Auth`] for a missing, misfiled,
 /// non-state or stale citation or a base authorization failure, and
 /// [`RezzyError::EventId`] for a mismatched `event_id` and

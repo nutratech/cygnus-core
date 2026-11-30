@@ -769,10 +769,10 @@ impl RatchetTree {
             ancestor_hash = value;
         }
 
-        let last = *path
-            .last()
+        let nearest = *path
+            .first()
             .ok_or_else(|| invalid("filtered direct path is empty"))?;
-        Ok(leaf.parent_hash == expected_by_parent[&last])
+        Ok(leaf.parent_hash == expected_by_parent[&nearest])
     }
 }
 
@@ -834,6 +834,15 @@ impl Rfc9420Tree {
         for leaf_index in member_count..capacity {
             if tree.leaf(leaf_index)?.is_some() {
                 return Err(invalid(format!("padding leaf {leaf_index} must be blank")));
+            }
+        }
+        for (node_index, node) in tree.nodes().iter().enumerate() {
+            if matches!(node, Some(TreeNode::Parent(_)))
+                && leftmost_leaf(&tree, node_index)? >= member_count
+            {
+                return Err(invalid(format!(
+                    "padding parent node {node_index} must be blank"
+                )));
             }
         }
         Ok(Self {
@@ -923,6 +932,11 @@ impl Rfc9420Tree {
         node_index: usize,
         node: Option<ParentNode>,
     ) -> Result<(), InvalidTree> {
+        if node.is_some() && leftmost_leaf(&self.tree, node_index)? >= self.member_count {
+            return Err(invalid(format!(
+                "parent node {node_index} is in padding and must stay blank"
+            )));
+        }
         self.tree.set_parent(node_index, node)
     }
 
@@ -945,6 +959,16 @@ impl Rfc9420Tree {
         let new_count = top.map_or(1, |top| top + 1).min(self.member_count);
         self.shrink_to(new_count)
     }
+}
+
+fn leftmost_leaf(tree: &RatchetTree, mut node_index: usize) -> Result<usize, InvalidTree> {
+    if !tree.children.contains_key(&node_index) {
+        return Err(invalid(format!("node index {node_index} is not a parent")));
+    }
+    while let Some((left, _)) = tree.children.get(&node_index) {
+        node_index = *left;
+    }
+    Ok(node_index / 2)
 }
 
 impl std::ops::Deref for Rfc9420Tree {
@@ -1141,8 +1165,10 @@ mod tests {
             .unwrap();
         }
         for node_index in (1..rfc.nodes().len()).step_by(2) {
-            rfc.set_parent(node_index, Some(ParentNode::new(format!("p{node_index}"))))
-                .unwrap();
+            if leftmost_leaf(&rfc.tree, node_index).unwrap() < rfc.member_count() {
+                rfc.set_parent(node_index, Some(ParentNode::new(format!("p{node_index}"))))
+                    .unwrap();
+            }
         }
         for leaf_index in 300..rfc.leaf_count() {
             rfc.remove_leaf(leaf_index).unwrap();
@@ -1161,11 +1187,17 @@ mod tests {
         assert_eq!((rfc.member_count(), rfc.capacity()), (5, 8));
         let leaf = LeafNode::new(b"x".to_vec(), b"k".to_vec());
         assert!(rfc.set_leaf(6, Some(leaf.clone())).is_err());
+        assert!(rfc
+            .set_parent(13, Some(ParentNode::new(b"padding".to_vec())))
+            .is_err());
         assert!(rfc.shrink_to(9).is_err());
         assert_eq!((rfc.member_count(), rfc.capacity()), (5, 8));
 
         let mut nodes = vec![None; 15];
         nodes[12] = Some(TreeNode::Leaf(leaf));
+        assert!(Rfc9420Tree::with_nodes(5, Some(nodes)).is_err());
+        let mut nodes = vec![None; 15];
+        nodes[13] = Some(TreeNode::Parent(ParentNode::new(b"padding".to_vec())));
         assert!(Rfc9420Tree::with_nodes(5, Some(nodes)).is_err());
     }
 
@@ -1204,6 +1236,83 @@ mod tests {
             leaf_tbs(&commit, Some(0)).unwrap(),
             leaf_tbs(&changed_parent_hash, Some(0)).unwrap()
         );
+    }
+
+    #[test]
+    fn commit_leaf_binds_to_the_nearest_parent_hash() {
+        let mut tree = filled_tree(4);
+        for index in [1, 3] {
+            tree.set_parent(index, Some(ParentNode::new(format!("p{index}"))))
+                .unwrap();
+        }
+        let root_child = tree.children(3).unwrap().0;
+        let root_hash = tree.parent_hash_value(3, &[], root_child).unwrap();
+        tree.set_parent(
+            1,
+            Some(ParentNode {
+                parent_hash: root_hash.clone(),
+                ..ParentNode::new(b"p1".to_vec())
+            }),
+        )
+        .unwrap();
+        let leaf_hash = tree.parent_hash_value(1, &root_hash, 0).unwrap();
+        tree.set_leaf(
+            0,
+            Some(LeafNode {
+                source: LeafSource::Commit,
+                parent_hash: leaf_hash,
+                ..LeafNode::new(b"alice".to_vec(), b"key".to_vec())
+            }),
+        )
+        .unwrap();
+        assert!(tree.verify_model_parent_hash_chain(0).unwrap());
+
+        tree.set_leaf(
+            0,
+            Some(LeafNode {
+                parent_hash: root_hash,
+                ..tree.leaf(0).unwrap().unwrap().clone()
+            }),
+        )
+        .unwrap();
+        assert!(!tree.verify_model_parent_hash_chain(0).unwrap());
+    }
+
+    #[test]
+    fn model_parent_hash_chain_uses_the_nearest_parent() {
+        let mut tree = filled_tree(4);
+        tree.set_parent(1, Some(ParentNode::new(b"p1".to_vec())))
+            .unwrap();
+        tree.set_parent(3, Some(ParentNode::new(b"p3".to_vec())))
+            .unwrap();
+        // The root has no ancestor; its hash covers the path child 1.
+        let root_hash = tree.parent_hash_value(3, &[], 1).unwrap();
+        let nearest_hash = tree.parent_hash_value(1, &root_hash, 0).unwrap();
+        tree.set_parent(
+            1,
+            Some(ParentNode {
+                parent_hash: root_hash.clone(),
+                ..ParentNode::new(b"p1".to_vec())
+            }),
+        )
+        .unwrap();
+        let leaf = tree.leaf(0).unwrap().unwrap().clone();
+        let committed = LeafNode {
+            source: LeafSource::Commit,
+            parent_hash: nearest_hash.clone(),
+            ..leaf
+        };
+        tree.set_leaf(0, Some(committed)).unwrap();
+        assert!(tree.verify_model_parent_hash_chain(0).unwrap());
+
+        // A leaf carrying the root-parent hash is not bound to its nearest
+        // parent and must be rejected.
+        let replayed = LeafNode {
+            parent_hash: root_hash,
+            ..tree.leaf(0).unwrap().unwrap().clone()
+        };
+        tree.set_leaf(0, Some(replayed)).unwrap();
+        assert!(!tree.verify_model_parent_hash_chain(0).unwrap());
     }
 
     #[test]

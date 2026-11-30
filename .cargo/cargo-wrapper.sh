@@ -44,8 +44,8 @@ done
 # A global `RUSTFLAGS="-C target-cpu=native"` (e.g. from a direnv `.env`) is
 # applied by cargo to *every* target, including cross targets, and cannot be
 # removed by config -- cargo appends RUSTFLAGS to the rustc command line, so
-# the offending flags are stripped from "$@" on both host and cross builds
-# when native codegen is disabled.
+# the offending flags are stripped from "$@" on host builds when native codegen
+# is disabled, and on cross builds unconditionally.
 #
 # If `rustc -vV` fails, HOST_TRIPLE is empty and IS_HOST stays 0: every build
 # then takes the cross-filtering path, so mold/target-cpu=native are silently
@@ -82,6 +82,16 @@ if ((IS_HOST)); then
 					shift
 					continue
 					;;
+				--codegen)
+					if [[ "${2-}" == target-cpu=native ]]; then
+						shift 2
+						continue
+					fi
+					;;
+				--codegen=target-cpu=native)
+					shift
+					continue
+					;;
 			esac
 			PASSTHROUGH+=("$1")
 			shift
@@ -99,9 +109,8 @@ if ((IS_HOST)); then
 	exec "${CMD[@]}" "${PASSTHROUGH[@]}" "${TARGET_FLAGS[@]}"
 fi
 
-# Cross target: drop host-only codegen flags that leaked in via RUSTFLAGS,
-# in both the split ("-C target-cpu=native") and joined ("-Ctarget-cpu=native")
-# forms.
+# Cross target: always drop host-only codegen flags, regardless of
+# CYGNUS_NATIVE, in split and joined rustc argument forms.
 FILTERED=()
 while (($#)); do
 	case "$1" in
@@ -113,9 +122,15 @@ while (($#)); do
 					;;
 			esac
 			;;
-		-Ctarget-cpu=native | -Clink-arg=-fuse-ld=mold)
+		-Ctarget-cpu=native | -Clink-arg=-fuse-ld=mold | --codegen=target-cpu=native)
 			shift
 			continue
+			;;
+		--codegen)
+			if [[ "${2-}" == target-cpu=native ]]; then
+				shift 2
+				continue
+			fi
 			;;
 	esac
 	FILTERED+=("$1")

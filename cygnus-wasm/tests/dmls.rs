@@ -251,6 +251,8 @@ fn an_external_join_is_applied_and_decrypts_the_next_epoch() {
     clear(&groups);
     let target =
         format!(r#"{{"commit_id":"{commit_id}","event_id":"$add-bob","mls_epoch":{epoch}}}"#);
+    let tree_registry =
+        joined_tree_registry_json(&[(ALICE, "ALICE1", 3), (BOB, "BOB1", 4), (CAROL, "CAROL1", 5)]);
     let external = parse(
         &dmls_external_commit(
             &carol.identity,
@@ -258,7 +260,7 @@ fn an_external_join_is_applied_and_decrypts_the_next_epoch() {
             room,
             &target,
             &canonical(&commit_content),
-            &registry_json(CAROL, "CAROL1", 5),
+            &tree_registry,
         )
         .unwrap(),
     );
@@ -276,7 +278,7 @@ fn an_external_join_is_applied_and_decrypts_the_next_epoch() {
             "m.dmls.external_commit",
             &external_content,
             &ctx,
-            Some(registry_json(CAROL, "CAROL1", 5)),
+            Some(tree_registry),
         )
         .unwrap(),
     );

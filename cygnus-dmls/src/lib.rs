@@ -72,12 +72,24 @@ fn mls<E: Debug>(error: E) -> Error {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberIdentity {
     /// The user principal (`@` plus 43 base64url characters).
-    pub principal: String,
+    principal: String,
     /// The Matrix device ID of the session holding the device key.
-    pub device_id: String,
+    device_id: String,
 }
 
 impl MemberIdentity {
+    /// The validated user principal.
+    #[must_use]
+    pub fn principal(&self) -> &str {
+        &self.principal
+    }
+
+    /// The validated Matrix device ID.
+    #[must_use]
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
     /// Validate and construct a member identity.
     ///
     /// # Errors
@@ -197,14 +209,17 @@ pub struct AddMemberOutput {
 }
 
 /// What a received MLS message contained.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Received {
     /// Decrypted application plaintext.
     Application(Vec<u8>),
     /// A Commit that was validated and merged into the local group state.
     Commit,
-    /// A standalone proposal. The caller must decide whether to store it.
-    Proposal,
+    /// A standalone proposal. Inspect it and pass it to
+    /// [`DmlsClient::store_proposal`] only after policy checks.
+    Proposal(QueuedProposal),
+    /// An external-join proposal, returned for caller policy handling.
+    ExternalJoinProposal(QueuedProposal),
 }
 
 impl DmlsClient {
@@ -332,8 +347,10 @@ impl DmlsClient {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NoGroup`] if this client has no group, or
-    /// [`Error::Mls`]/[`Error::UnexpectedMessage`] for invalid input.
+    /// Returns [`Error::NoGroup`] if this client has no group,
+    /// [`Error::Identity`] if the `KeyPackage` credential is not a valid
+    /// Cygnus member identity, or [`Error::Mls`]/[`Error::UnexpectedMessage`]
+    /// for invalid input, including trailing bytes after the `KeyPackage`.
     pub fn add_member(&mut self, key_package: &[u8]) -> Result<AddMemberOutput> {
         let group = self.group.as_mut().ok_or(Error::NoGroup)?;
         let mut bytes = key_package;
@@ -399,9 +416,43 @@ impl DmlsClient {
                     .map_err(mls)?;
                 Ok(Received::Commit)
             }
-            ProcessedMessageContent::ProposalMessage(_)
-            | ProcessedMessageContent::ExternalJoinProposalMessage(_) => Ok(Received::Proposal),
+            ProcessedMessageContent::ProposalMessage(proposal) => Ok(Received::Proposal(*proposal)),
+            ProcessedMessageContent::ExternalJoinProposalMessage(proposal) => {
+                Ok(Received::ExternalJoinProposal(*proposal))
+            }
         }
+    }
+
+    /// Store a received proposal after the caller has applied its policy.
+    ///
+    /// `receive` returns proposals without storing them so the caller can
+    /// inspect and reject them first. Accepted proposals can be included in a
+    /// later [`Self::commit_pending_proposals`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoGroup`] if this client has no group, or
+    /// [`Error::Mls`] if proposal storage fails.
+    pub fn store_proposal(&mut self, proposal: QueuedProposal) -> Result<()> {
+        let group = self.group.as_mut().ok_or(Error::NoGroup)?;
+        group
+            .store_pending_proposal(self.provider.storage(), proposal)
+            .map_err(mls)
+    }
+
+    /// Commit all accepted standalone proposals currently stored by this client.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NoGroup`] if this client has no group, or
+    /// [`Error::Mls`] if `OpenMLS` cannot build or merge the Commit.
+    pub fn commit_pending_proposals(&mut self) -> Result<Vec<u8>> {
+        let group = self.group.as_mut().ok_or(Error::NoGroup)?;
+        let (commit, _welcome, _group_info) = group
+            .commit_to_pending_proposals(&self.provider, &self.signer)
+            .map_err(mls)?;
+        group.merge_pending_commit(&self.provider).map_err(mls)?;
+        commit.to_bytes().map_err(mls)
     }
 
     /// Issue a self-update Commit and merge it locally.
@@ -491,6 +542,39 @@ mod tests {
     }
 
     #[test]
+    fn add_member_rejects_trailing_bytes_and_non_cygnus_credentials() {
+        let mut alice = client(ALICE, "ALICE1", 9);
+        alice.create_group(b"cygnus-dmls-add-validation").unwrap();
+        let bob = client(BOB, "BOB1", 10);
+        let mut trailing = bob.key_package().unwrap();
+        trailing.push(0);
+        assert!(matches!(
+            alice.add_member(&trailing),
+            Err(Error::Mls(message)) if message == "trailing KeyPackage bytes"
+        ));
+
+        let provider = OpenMlsRustCrypto::default();
+        let seed = [11_u8; 32];
+        let public = <[u8; 32]>::from(SigningKey::from(seed).verification_key());
+        let pair =
+            SignatureKeyPair::from_raw(SignatureScheme::ED25519, seed.to_vec(), public.to_vec());
+        let credential = CredentialWithKey {
+            credential: BasicCredential::new(b"not-a-cygnus-identity".to_vec()).into(),
+            signature_key: public.to_vec().into(),
+        };
+        let package = KeyPackage::builder()
+            .build(CIPHERSUITE, &provider, &pair, credential)
+            .unwrap()
+            .key_package()
+            .tls_serialize_detached()
+            .unwrap();
+        assert!(matches!(
+            alice.add_member(&package),
+            Err(Error::Identity("KeyPackage credential"))
+        ));
+    }
+
+    #[test]
     fn fork_resolution_helpers_are_reachable() {
         let mut alice = client(ALICE, "ALICE1", 5);
         let mut bob = client(BOB, "BOB1", 6);
@@ -533,5 +617,36 @@ mod tests {
             alice.receive(&ciphertext).unwrap(),
             Received::Application(b"new epoch".to_vec())
         );
+    }
+
+    #[test]
+    fn received_proposals_can_be_checked_stored_and_committed() {
+        let mut alice = client(ALICE, "ALICE1", 7);
+        let mut bob = client(BOB, "BOB1", 8);
+
+        alice.create_group(b"cygnus-dmls-proposal").unwrap();
+        let key_package = bob.key_package().unwrap();
+        let add = alice.add_member(&key_package).unwrap();
+        bob.join_group(&add.welcome).unwrap();
+
+        let (proposal, _) = bob
+            .group
+            .as_mut()
+            .unwrap()
+            .propose_self_update(&bob.provider, &bob.signer, LeafNodeParameters::default())
+            .unwrap();
+        let Received::Proposal(queued) = alice.receive(&proposal.to_bytes().unwrap()).unwrap()
+        else {
+            panic!("expected a standalone proposal");
+        };
+        assert!(matches!(queued.proposal(), Proposal::Update(_)));
+        assert!(!alice.group.as_ref().unwrap().has_pending_proposals());
+
+        alice.store_proposal(queued).unwrap();
+        assert!(alice.group.as_ref().unwrap().has_pending_proposals());
+        let commit = alice.commit_pending_proposals().unwrap();
+        assert_eq!(alice.epoch(), Some(2));
+        assert_eq!(bob.receive(&commit).unwrap(), Received::Commit);
+        assert_eq!(bob.epoch(), Some(2));
     }
 }

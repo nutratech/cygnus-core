@@ -7,9 +7,9 @@
   "tests/vectors/pid_vectors.json": "2f51dc3f6efe73858cb4af13e6c3feff270f620d029b5faeb39fcdec786ce432",
   "tools/reference_models/dmls_00fc.py": "b542167492888d163fae37afa99444cac2796bab4594572b97b48484ac9d357d",
   "tools/reference_models/dmls_merge.py": "c30efdbc7336d0ab40de0542e15f7b4d426957a50a3f3342b16131cbba871bf6",
-  "tools/reference_models/dmls_tree.py": "be55f784104523cedbcba76535d0d502b2581d9ebb587acecc79d0c979c7bbf3",
+  "tools/reference_models/dmls_tree.py": "ede0ff971b6d61cd86f5fb592046bf88c6840a16a0d0dae3dac6ffc243ecb8d7",
   "tools/reference_models/pid_cutover.py": "1b6dfbdb2c5443e6c563185bd5e03a0deb2b78221538046c2a30b09808df59af",
   "tools/reference_models/pid_pdu.py": "2083d82ec1c08f9081f11024a809cd28abb11b4ced9dce2aeea098623b382937",
   "tools/reference_models/pid_ref.py": "71aae5ab12d71a82890a1290b3df772dae03a4eb0cded826bb4f446d7569c95d",
-  "tools/reference_models/test_dmls.py": "c6bee467563bd57209d9bab2c03f6dc28582edf519461f231ff6d6ed5f588561"
+  "tools/reference_models/test_dmls.py": "87958a1ce456a4564225ac34c1468fc45921c2d4d881d383d4d15887ac055545"
 }

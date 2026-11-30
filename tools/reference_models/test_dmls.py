@@ -332,6 +332,13 @@ def check_resolution_and_wire_cost() -> dict:
     tree.set_parent(1, ParentNode(b"p1", unmerged_leaves=(1,)))
     assert tree.resolution(1) == [1, 2]
     assert tree.resolution(1, excluded_leaves={1}) == [1]
+    tree.set_parent(1, ParentNode(b"p1", unmerged_leaves=(3,)))
+    try:
+        tree.resolution(1)
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("unmerged leaf outside the parent subtree was accepted")
 
     try:
         tree.set_leaf(0, ParentNode(b"wrong type"))  # type: ignore[arg-type]
@@ -1473,6 +1480,10 @@ def check_leaf_signature_guards():
     # key_package-sourced leaves cannot serve as update candidates
     kp = _signed_leaf(sk, b"alice:D1", b"a3", 3, g, 3, source="key_package")
     expect(SignatureError, old, kp, g, _mock_principal_of, **kw)
+    # A commit leaf binds parent_hash, so changing it invalidates the signature.
+    commit = _signed_leaf(sk, b"alice:D1", b"a4", 3, g, 3, source="commit")
+    assert _ed25519_verifier(commit, 3)
+    assert not _ed25519_verifier(replace(commit, parent_hash=b"root-parent"), 3)
     # generation is a u64
     for bad in (-1, 1 << 64):
         try:

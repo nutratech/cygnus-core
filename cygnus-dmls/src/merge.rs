@@ -352,10 +352,14 @@ pub fn validate_update_candidate(
 
 fn validated_members<'a>(
     branch: &'a Branch,
+    group_id: &[u8],
     principal_of: PrincipalOf<'_>,
 ) -> Result<BTreeMap<MemberId, &'a LeafRecord>, MergeError> {
     let mut out = BTreeMap::new();
     for (member_id, record) in &branch.members {
+        if record.leaf.group_id != group_id {
+            return Err(MergeError::Generation("member leaf has the wrong group_id"));
+        }
         if &principal_of(&record.leaf)?.member_id() != member_id {
             return Err(MergeError::IdentityMismatch(
                 "branch member key disagrees with certified leaf identity",
@@ -432,7 +436,10 @@ pub fn plan_merge(
     let mut members_by_extremity = BTreeMap::new();
     let mut removed_by_extremity = BTreeMap::new();
     for branch in &branches {
-        members_by_extremity.insert(branch.extremity, validated_members(branch, principal_of)?);
+        members_by_extremity.insert(
+            branch.extremity,
+            validated_members(branch, group_id, principal_of)?,
+        );
     }
     for branch in &branches {
         removed_by_extremity.insert(
@@ -442,6 +449,15 @@ pub fn plan_merge(
     }
 
     let base_members = &members_by_extremity[&base.extremity];
+    if let Some(verify) = verify_leaf {
+        for record in base_members.values() {
+            if !verify(&record.leaf, record.leaf_index, false) {
+                return Err(MergeError::Signature(
+                    "base LeafNode does not verify at its recorded position",
+                ));
+            }
+        }
+    }
     let mut merged: BTreeMap<MemberId, LeafRecord> = base_members
         .iter()
         .map(|(id, record)| (id.clone(), (*record).clone()))
@@ -452,10 +468,10 @@ pub fn plan_merge(
     // Newer leaves seen on non-base branches. They are never installed by the
     // merge, but distinct candidates for one slot at the same generation are a
     // conflict even though the base leaf is retained.
-    let mut candidate_leaves: BTreeMap<(MemberId, Option<usize>), LeafRecord> = BTreeMap::new();
+    let mut candidate_leaves: BTreeMap<(MemberId, Option<usize>, u64), LeafNode> = BTreeMap::new();
     let mut orphaned: BTreeSet<MemberId> = BTreeSet::new();
     let mut evicted_members: BTreeSet<MemberId> = BTreeSet::new();
-    let mut verified_candidates: BTreeMap<MemberId, LeafNode> = BTreeMap::new();
+    let mut verified_candidates: BTreeMap<(MemberId, u64), LeafNode> = BTreeMap::new();
 
     // Compare every removal with every surviving copy, including removals on
     // the selected base branch. This makes remove/update conflicts symmetric.
@@ -538,6 +554,13 @@ pub fn plan_merge(
                         }
                     }
                 }
+                if let Some(verify) = verify_leaf {
+                    if !verify(&record.leaf, record.leaf_index, false) {
+                        return Err(MergeError::Signature(
+                            "added LeafNode does not verify at its recorded position",
+                        ));
+                    }
+                }
                 // The applier places the joiner at the leftmost blank leaf of
                 // the merged tree, so a slot taken on this branch is dropped.
                 let mut placed = record.clone();
@@ -610,17 +633,14 @@ pub fn plan_merge(
                     "other-branch update candidate identity mismatch",
                 ));
             }
-            if let Some(previous) = verified_candidates.get(member_id) {
-                if previous.generation == record.leaf.generation && previous != &record.leaf {
-                    return Err(SAME_GEN_CONFLICT);
-                }
-            }
+            let candidate_key = (member_id.clone(), record.leaf.generation);
             if verified_candidates
-                .get(member_id)
-                .is_none_or(|previous| previous.generation < record.leaf.generation)
+                .get(&candidate_key)
+                .is_some_and(|previous| previous != &record.leaf)
             {
-                verified_candidates.insert(member_id.clone(), record.leaf.clone());
+                return Err(SAME_GEN_CONFLICT);
             }
+            verified_candidates.insert(candidate_key, record.leaf.clone());
             let current = &merged
                 .get(member_id)
                 .ok_or(MergeError::Invalid("merged membership lost a base member"))?
@@ -632,19 +652,14 @@ pub fn plan_merge(
                 continue;
             }
             if record.leaf.generation > current.generation {
-                let slot = (member_id.clone(), record.leaf_index);
-                if let Some(previous) = candidate_leaves.get(&slot) {
-                    if previous.leaf.generation == record.leaf.generation
-                        && previous.leaf != record.leaf
-                    {
-                        return Err(SAME_GEN_CONFLICT);
-                    }
-                    if previous.leaf.generation < record.leaf.generation {
-                        candidate_leaves.insert(slot, (*record).clone());
-                    }
-                } else {
-                    candidate_leaves.insert(slot, (*record).clone());
+                let slot = (member_id.clone(), record.leaf_index, record.leaf.generation);
+                if candidate_leaves
+                    .get(&slot)
+                    .is_some_and(|previous| previous != &record.leaf)
+                {
+                    return Err(SAME_GEN_CONFLICT);
                 }
+                candidate_leaves.insert(slot, record.leaf.clone());
                 // The other branch's leaf is evidence that the member needs to
                 // refresh, not a LeafNode this committer may install.
                 required_self_updates.insert(member_id.clone());
@@ -693,9 +708,11 @@ pub fn descends_from(
     let mut pending = vec![extremity];
     let mut visited = BTreeSet::new();
     let mut incomplete = false;
+    let mut found = false;
     while let Some(current) = pending.pop() {
         if current == ancestor {
-            return Some(true);
+            found = true;
+            continue;
         }
         if !visited.insert(current) {
             continue;
@@ -708,7 +725,7 @@ pub fn descends_from(
     if incomplete {
         None
     } else {
-        Some(false)
+        Some(found)
     }
 }
 
@@ -763,6 +780,11 @@ impl DmlsMergeState {
 
     /// Record a newly observed branch as a live extremity.
     pub fn observe_branch(&mut self, branch: Branch) {
+        if self.held.contains_key(&branch.extremity)
+            && !self.extremities.contains(&branch.extremity)
+        {
+            return;
+        }
         self.extremities.insert(branch.extremity);
         self.held.insert(branch.extremity, branch);
     }
@@ -1105,7 +1127,7 @@ mod tests {
             [
                 (
                     alice.clone(),
-                    LeafRecord::new(alice_leaf).with_leaf_index(0),
+                    LeafRecord::new(alice_leaf.clone()).with_leaf_index(0),
                 ),
                 (
                     yara.clone(),
@@ -1117,6 +1139,58 @@ mod tests {
         assert_eq!(result.adds, vec![(yara.clone(), yara_leaf)]);
         assert_eq!(result.members[&yara].leaf_index, None);
         assert_eq!(result.members.len(), 2);
+    }
+
+    #[test]
+    fn planner_validates_base_and_add_leaves() {
+        let alice_leaf = leaf("alice:D1", "alice-key", 0);
+        let alice = id(&alice_leaf);
+        let base = branch(
+            2,
+            1,
+            [(
+                alice.clone(),
+                LeafRecord::new(alice_leaf.clone()).with_leaf_index(0),
+            )],
+        );
+        let reject_all = |_: &LeafNode, _: Option<usize>, _: bool| false;
+        assert!(matches!(
+            plan_verified(&[&base], &reject_all),
+            Err(MergeError::Signature(_))
+        ));
+
+        let bob_leaf = leaf("bob:D1", "bob-key", 0).with_source(LeafSource::KeyPackage);
+        let bob = id(&bob_leaf);
+        let other = branch(
+            2,
+            2,
+            [
+                (
+                    alice.clone(),
+                    LeafRecord::new(alice_leaf.clone()).with_leaf_index(0),
+                ),
+                (bob, LeafRecord::new(bob_leaf.clone()).with_leaf_index(1)),
+            ],
+        );
+        let reject_bob = |candidate: &LeafNode, _: Option<usize>, _: bool| {
+            candidate.identity != bob_leaf.identity
+        };
+        assert!(matches!(
+            plan_verified(&[&base, &other], &reject_bob),
+            Err(MergeError::Signature(_))
+        ));
+
+        let mut cross_group_leaf = alice_leaf.clone();
+        cross_group_leaf.group_id = b"another group".to_vec();
+        let cross_group = branch(
+            2,
+            3,
+            [(id(&cross_group_leaf), LeafRecord::new(cross_group_leaf))],
+        );
+        assert!(matches!(
+            plan(&[&cross_group]),
+            Err(MergeError::Generation(_))
+        ));
     }
 
     #[test]
@@ -1171,6 +1245,22 @@ mod tests {
         incomplete.insert(incomplete_tip.extremity, incomplete_tip.clone());
         assert_eq!(
             descends_from(incomplete_tip.extremity, absent, &incomplete),
+            None
+        );
+
+        let incomplete_with_target =
+            branch(35, 253, member()).with_resolves([tip.extremity, missing_parent]);
+        let mut incomplete_target = state.held.clone();
+        incomplete_target.insert(
+            incomplete_with_target.extremity,
+            incomplete_with_target.clone(),
+        );
+        assert_eq!(
+            descends_from(
+                incomplete_with_target.extremity,
+                tip.extremity,
+                &incomplete_target
+            ),
             None
         );
 

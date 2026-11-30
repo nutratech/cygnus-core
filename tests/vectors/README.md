@@ -4,9 +4,13 @@ These files are copied verbatim from the proposal repository so the
 conformance tests do not depend on a sibling checkout or on the network.
 The table below lists the three PID vector files. The broader
 `provenance.json` manifest additionally hashes the DMLS fixtures
-(`tests/vectors/dmls/`) and the reference models (`tools/reference_models/`),
-which are copied verbatim from the same `proposals/` directory at the same
-commit. Only `tools/reference_models/check.py` and `requirements.txt` are
+(`tests/vectors/dmls/`) and the reference models (`tools/reference_models/`).
+The DMLS fixture files and the unmodified reference models are copied from the
+same `proposals/` directory at the same commit. `dmls_tree.py` has a local
+subtree-validation and parent-hash adjustment so malformed-tree checks match
+the Rust model, and `test_dmls.py` carries the matching conformance cases;
+their manifest hashes record the checked-in versions. Only
+`tools/reference_models/check.py` and `requirements.txt` are otherwise
 maintained here.
 
 | File                   | Source path                      | SHA-256                                                            |

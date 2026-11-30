@@ -433,6 +433,12 @@ fn combined_entry_point_rejects_a_seal_under_a_mismatched_event_id() {
             computed: seal_id.clone(),
         }
     );
+    let mut mismatched_embedded_id = seal;
+    mismatched_embedded_id["event_id"] = "$embedded-mismatch".into();
+    assert_eq!(
+        authorize_pdu(&mismatched_embedded_id, &seal_id, &context, &state, &events).unwrap_err(),
+        RezzyError::Parse("event_id must be present and match the supplied event ID".to_owned())
+    );
 }
 
 /// A seal must cite the subject epoch, sender epoch and joined membership that

@@ -22,6 +22,7 @@
 //! is group-scoped and advances on a re-join, the latter is room identity state.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound::Included;
 
 use cygnus_core::DeviceCertificate;
 
@@ -67,6 +68,7 @@ pub struct CertifiedDevice {
 pub struct DeviceRootRegistry {
     master_keys: BTreeMap<String, [u8; 32]>,
     roots: BTreeMap<String, DeviceRoot>,
+    root_history: BTreeMap<String, BTreeSet<[u8; 32]>>,
     // Keep historical certificates by device key so resolve/identity_of can
     // still identify revoked or rotated leaves. A cert from another root for
     // the same key must not overwrite the active-root certificate.
@@ -75,6 +77,17 @@ pub struct DeviceRootRegistry {
 }
 
 impl DeviceRootRegistry {
+    fn certificates_for_key<'a>(
+        &'a self,
+        key: &[u8],
+    ) -> impl Iterator<Item = &'a CertifiedDevice> + 'a {
+        let lower = (key.to_vec(), [0; 32]);
+        let upper = (key.to_vec(), [u8::MAX; 32]);
+        self.devices
+            .range((Included(lower), Included(upper)))
+            .map(|(_, device)| device)
+    }
+
     /// Create a registry from each principal's master key.
     #[must_use]
     pub fn new(master_keys: impl IntoIterator<Item = (String, [u8; 32])>) -> Self {
@@ -126,7 +139,13 @@ impl DeviceRootRegistry {
                 }
             }
         }
-        self.roots.insert(root.principal.clone(), root);
+        let principal = root.principal.clone();
+        let self_signing_key = root.self_signing_key;
+        self.roots.insert(principal.clone(), root);
+        self.root_history
+            .entry(principal)
+            .or_default()
+            .insert(self_signing_key);
         Ok(())
     }
 
@@ -151,15 +170,30 @@ impl DeviceRootRegistry {
             .ok_or_else(|| uncertified("no master key for principal"))?;
         let verified = DeviceCertificate::parse_and_verify(certificate, principal, master_key)
             .map_err(|_| uncertified("device certificate does not verify"))?;
-        if !self.roots.contains_key(principal) {
-            return Err(uncertified("principal has no device_root"));
-        }
+        let known_roots = self
+            .root_history
+            .get(principal)
+            .ok_or_else(|| uncertified("principal has no device_root history"))?;
         let device = CertifiedDevice {
             principal: principal.to_owned(),
             device_id: verified.device_id,
             device_key: verified.device_key,
             self_signing_key: verified.self_signing_key,
         };
+        if !known_roots.contains(&device.self_signing_key) {
+            return Err(uncertified(
+                "device certificate does not use an installed device_root",
+            ));
+        }
+        if self.devices.values().any(|existing| {
+            existing.device_key == device.device_key
+                && (existing.principal != device.principal
+                    || existing.device_id != device.device_id)
+        }) {
+            return Err(uncertified(
+                "device key is already certified for another identity",
+            ));
+        }
         self.devices.insert(
             (device.device_key.to_vec(), device.self_signing_key),
             device.clone(),
@@ -197,11 +231,10 @@ impl DeviceRootRegistry {
     /// certified, is certified for another device, or has no root.
     pub fn identity_of(&self, leaf: &LeafNode) -> Result<PrincipalDevice, MergeError> {
         let (principal, device_id) = identity_parts(leaf)?;
-        if !self.devices.iter().any(|((key, _), device)| {
-            key.as_slice() == leaf.signature_key
-                && device.principal == principal
-                && device.device_id == device_id
-        }) {
+        if !self
+            .certificates_for_key(&leaf.signature_key)
+            .any(|device| device.principal == principal && device.device_id == device_id)
+        {
             return Err(uncertified(
                 "leaf signature key was never certified for this device",
             ));
@@ -247,10 +280,8 @@ impl DeviceRootRegistry {
     /// root. Historical certificates remain recognized after rotation.
     #[must_use]
     pub fn certifies_member_key(&self, member: &crate::wire::MemberKey, key: &[u8]) -> bool {
-        self.devices.iter().any(|((device_key, _), device)| {
-            device_key.as_slice() == key
-                && device.principal == member.principal
-                && device.device_id == member.device_id
+        self.certificates_for_key(key).any(|device| {
+            device.principal == member.principal && device.device_id == member.device_id
         })
     }
 
@@ -390,6 +421,7 @@ pub fn plan_with_device_roots(
 
 #[cfg(test)]
 mod tests {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
     use ed25519_zebra::SigningKey;
 
     use super::*;
@@ -598,6 +630,51 @@ mod tests {
         assert!(dropped.adds.is_empty());
         assert!(!dropped.members.contains_key(&member));
         assert_eq!(registry.inactive_members(&stale_add), vec![member]);
+    }
+
+    #[test]
+    fn certificates_must_chain_to_a_root_installed_in_this_registry() {
+        let master = key(b'm');
+        let installed = key(b's');
+        let uninstalled = key(b'x');
+        let device = key(b'd');
+        let mut registry = DeviceRootRegistry::new([(PRINCIPAL.to_owned(), public(&master))]);
+        registry.install_root(root(1, &installed)).unwrap();
+        assert!(registry
+            .certify(PRINCIPAL, &certificate(&master, &uninstalled, &device))
+            .is_err());
+    }
+
+    #[test]
+    fn certify_rejects_device_key_reuse_for_another_identity() {
+        let master_a = key(b'm');
+        let master_b = key(b'n');
+        let self_a = key(b's');
+        let self_b = key(b't');
+        let device = key(b'd');
+        let principal_b = format!("@{}", URL_SAFE_NO_PAD.encode([3_u8; 32]));
+        let mut registry = DeviceRootRegistry::new([
+            (PRINCIPAL.to_owned(), public(&master_a)),
+            (principal_b.clone(), public(&master_b)),
+        ]);
+        registry.install_root(root(1, &self_a)).unwrap();
+        registry
+            .install_root(DeviceRoot {
+                principal: principal_b.clone(),
+                user_epoch_height: 4,
+                generation: 1,
+                self_signing_key: public(&self_b),
+            })
+            .unwrap();
+        registry
+            .certify(PRINCIPAL, &certificate(&master_a, &self_a, &device))
+            .unwrap();
+        let conflicting =
+            DeviceCertificate::issue(&principal_b, &master_b, &self_b, "D2", &device).unwrap();
+        assert!(matches!(
+            registry.certify(&principal_b, &conflicting),
+            Err(MergeError::UncertifiedDevice(_))
+        ));
     }
 
     #[test]

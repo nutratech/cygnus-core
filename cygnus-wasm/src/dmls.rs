@@ -216,16 +216,18 @@ pub fn dmls_external_commit(
 ///
 /// `ctxJson` is `{"senderMember":"<principal:device>","ancestors":[event_id...]}`
 /// (`roomId` may be present and is ignored). `registryJson` is required for
-/// `m.dmls.merge`, `m.dmls.external_commit`, and any `m.dmls.commit` that adds
-/// members. A missing registry on such a Commit returns a rejected status with
-/// `uncertified:registry_required`; it does not throw.
+/// `m.dmls.merge` and `m.dmls.external_commit`; omitting it for either throws
+/// `bad_argument:registry_required`. For `m.dmls.commit`, a registry is
+/// optional for commits without Adds; a commit that adds members without one
+/// returns a rejected status with `uncertified:registry_required`.
 ///
 /// Returns `{status:"applied", groupId, commitId, epoch, members,
 /// extremityCount}`, `{status:"deferred", reason, extremityCount}`, or
 /// `{status:"rejected", reason}`.
 ///
 /// # Errors
-/// Throws for malformed arguments or an unknown group.
+/// Throws for malformed arguments, an unknown group, or a missing
+/// `registryJson` for `m.dmls.merge`/`m.dmls.external_commit`.
 #[wasm_bindgen(js_name = dmlsApplyCommit)]
 pub fn dmls_apply_commit(
     group_id_json: &str,

@@ -32,12 +32,12 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
 fn json_contains_seed(value: &rezzy_json::Value, seed: &[u8]) -> bool {
     match value {
         rezzy_json::Value::Array(items) => {
-            (items.len() == seed.len()
-                && items
+            items.windows(seed.len()).any(|window| {
+                window
                     .iter()
                     .zip(seed)
-                    .all(|(item, byte)| item.as_u64() == Some(u64::from(*byte))))
-                || items.iter().any(|item| json_contains_seed(item, seed))
+                    .all(|(item, byte)| item.as_u64() == Some(u64::from(*byte)))
+            }) || items.iter().any(|item| json_contains_seed(item, seed))
         }
         rezzy_json::Value::Object(object) => {
             object.values().any(|item| json_contains_seed(item, seed))

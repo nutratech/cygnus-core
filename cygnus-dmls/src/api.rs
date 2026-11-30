@@ -610,15 +610,16 @@ pub fn external_commit(
     }
     let roots = registry_from(registry_json)?;
     let (branch, out) = engine::external_commit(&signer, &group_id, &target, &group_info)?;
-    let leaf = branch
-        .group()
-        .own_leaf_node()
-        .ok_or_else(|| bad("own_leaf"))?;
-    let identity = crate::branch_meta::identity_of_leaf(leaf).map_err(|_| bad("credential"))?;
-    let (_, reduced) = crate::branch_meta::reduced_leaf(&identity, leaf, &group_id)
-        .map_err(|_| bad("credential"))?;
-    if !roots.is_active(&reduced) {
-        return reason("rejected", "uncertified:leaf");
+    for member in branch.group().members() {
+        let Ok(identity) = engine::member_of(&member.credential) else {
+            return reason("rejected", "uncertified:leaf");
+        };
+        if !roots.certifies_member_key(&identity, &member.signature_key)
+            || (identity == signer.member_key()
+                && !roots.member_key_is_active(&identity, &member.signature_key))
+        {
+            return reason("rejected", "uncertified:leaf");
+        }
     }
     install_root(registry, group_id, out.commit_id, branch)?;
     let mut fields = vec![
@@ -1073,6 +1074,49 @@ mod tests {
         to_canonical_string(&registry).unwrap()
     }
 
+    fn tree_registry() -> String {
+        let sources = [
+            Value::parse_strict(&certified_registry(1, "A1", 1)).unwrap(),
+            Value::parse_strict(&certified_registry(2, "B1", 2)).unwrap(),
+            Value::parse_strict(&certified_registry(3, "C1", 3)).unwrap(),
+        ];
+        let combine = |field: &str| {
+            let mut values = Vec::new();
+            for source in &sources {
+                values.extend(
+                    source
+                        .get(field)
+                        .unwrap()
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .cloned(),
+                );
+            }
+            if field == "masterKeys" {
+                values.sort_by(|left, right| {
+                    left.get("principal")
+                        .unwrap()
+                        .as_str()
+                        .cmp(&right.get("principal").unwrap().as_str())
+                });
+            }
+            Value::Array(values)
+        };
+        let mut registry = Value::Object(Object::default());
+        for field in ["masterKeys", "roots", "certificates"] {
+            registry
+                .as_object_mut()
+                .unwrap()
+                .insert(field.to_owned(), combine(field));
+        }
+        registry
+            .as_object_mut()
+            .unwrap()
+            .insert("revoked".to_owned(), Value::Array(Vec::new()));
+        to_canonical_string(&registry).unwrap()
+    }
+
     fn json(text: &str) -> Value {
         Value::parse_strict(text).unwrap()
     }
@@ -1411,7 +1455,7 @@ mod tests {
                 ROOM,
                 &target,
                 &compact(source),
-                &certified_registry(3, "C1", 3),
+                &tree_registry(),
             )
             .unwrap(),
         );

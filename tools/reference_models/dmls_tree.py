@@ -87,7 +87,9 @@ def leaf_tbs(leaf: LeafNode, leaf_index: Optional[int] = None) -> bytes:
 
     A "key_package" leaf is signed before its slot is known, so ``group_id`` and
     ``leaf_index`` are omitted; "update" and "commit" leaves bind both, so a
-    valid signed leaf cannot be replanted at another position or group.
+    valid signed leaf cannot be replanted at another position or group. A
+    "commit" leaf also binds ``parent_hash``, so its signature fails if the
+    leaf is replayed under a different parent.
     """
     parts = [
         leaf.source.encode(),
@@ -255,10 +257,9 @@ class RatchetTree:
             out = [node_index]
             for leaf_index in node.unmerged_leaves:
                 leaf_node_index = self.leaf_node_index(leaf_index)
-                if (
-                    leaf_index not in excluded_leaves
-                    and self.leaf(leaf_index) is not None
-                ):
+                if node_index not in self.direct_path(leaf_index):
+                    raise InvalidTree("unmerged leaf is outside parent subtree")
+                if leaf_index not in excluded_leaves and self.leaf(leaf_index) is not None:
                     out.append(leaf_node_index)
             return out
         if node_index not in self._children:
@@ -430,7 +431,7 @@ class RatchetTree:
             expected_by_parent[parent_index] = value
             ancestor_hash = value
 
-        return leaf.parent_hash == expected_by_parent[path[-1]]
+        return leaf.parent_hash == expected_by_parent[path[0]]
 
 
 def rfc9420_capacity(member_count: int) -> int:
