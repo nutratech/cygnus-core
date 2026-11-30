@@ -1499,15 +1499,18 @@ fn finish_apply(
             {
                 return Ok(ApplyOutcome::Rejected("mismatch:group_info"));
             }
-            verify_commit_group_info(
+            match verify_commit_group_info(
                 held.group(),
                 held.provider(),
                 group_info,
                 sender,
                 None,
                 Some(held.group()),
-            )?;
-            ApplyOutcome::Applied(summarize(held.group(), group_id, new_id)?)
+            ) {
+                Ok(()) => ApplyOutcome::Applied(summarize(held.group(), group_id, new_id)?),
+                Err(RegistryError::Rejected(reason)) => ApplyOutcome::Rejected(reason),
+                Err(error) => return Err(error.into()),
+            }
         }
         Err(RegistryError::MissingBase) => ApplyOutcome::Deferred("missing_base_state"),
         Err(RegistryError::MissingBranch) => ApplyOutcome::Deferred("missing_branch"),
