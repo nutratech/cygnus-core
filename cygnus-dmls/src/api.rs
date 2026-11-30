@@ -514,6 +514,28 @@ pub fn plan_merge(
     }
 }
 
+/// `dmlsCommitMembers`: the `principal:device_id` members of the resulting
+/// tree in a Commit's `group_info`, without touching any held group.
+///
+/// # Errors
+///
+/// [`ApiError`] for a malformed content or `group_info`, or an MLS failure.
+pub fn commit_members(content_json: &str) -> ApiResult {
+    let content = parse_json(content_json, "content_json")?;
+    let group_info = decode_bytes(
+        content
+            .get("group_info")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad("group_info"))?,
+        "group_info",
+    )?;
+    let members = engine::group_info_members(&group_info)?;
+    text(&obj([
+        ("status", Value::from("ok")),
+        ("members", members_value(&members)),
+    ]))
+}
+
 /// `dmlsMerge`: plan, then build the merge Commit (a plain `m.dmls.commit` when
 /// only one distinct tip is requested).
 ///
@@ -1188,6 +1210,25 @@ mod tests {
         );
         assert_eq!(s(&joined, "status"), "applied");
         (alice, bob, group, s(&out, "commitId"))
+    }
+
+    #[test]
+    fn commit_members_reads_the_resulting_group_info_tree() {
+        let mut alice = Registry::new();
+        let created = json(&create_group(&mut alice, &identity(1, "A1"), &seed(1), ROOM).unwrap());
+        let group = s(&created, "groupId");
+        let kp = json(&key_package(&identity(2, "B1"), &seed(2)).unwrap());
+        let package = s(kp.get("content").unwrap(), "key_package");
+        let ops = format!(r#"{{"keyPackage":"{package}","op":"add"}}"#);
+        let out = json(&commit(&mut alice, &group, &seed(1), &ops, None).unwrap());
+        let members = json(&commit_members(&compact(out.get("content").unwrap())).unwrap());
+        let Some(Value::Array(list)) = members.get("members") else {
+            panic!("members");
+        };
+        let keys = list.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+        assert!(keys.iter().any(|key| key.starts_with(&principal(1))));
+        assert!(keys.iter().any(|key| key.starts_with(&principal(2))));
+        assert_eq!(keys.len(), 2);
     }
 
     #[test]

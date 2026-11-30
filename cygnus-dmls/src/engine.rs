@@ -13,6 +13,8 @@ use rezzy_json::Value;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+
 use crate::{
     branch_meta::BranchMeta,
     content::{
@@ -955,6 +957,51 @@ pub struct ExternalOut {
     pub commit_id: [u8; 32],
     /// The state the join produced.
     pub summary: GroupSummary,
+}
+
+/// List the members of the resulting tree in a Commit's `GroupInfo`.
+///
+/// The builder creates a throwaway external-commit group so it can read the
+/// ratchet tree without touching any held group or joining the room. The
+/// throwaway leaf is filtered out.
+///
+/// # Errors
+///
+/// [`EngineError::UnexpectedMessage`] when `group_info` is not a `GroupInfo`,
+/// or an MLS failure.
+pub fn group_info_members(group_info: &[u8]) -> Result<Vec<MemberKey>, EngineError> {
+    let message = MlsMessageIn::tls_deserialize_exact(group_info).map_err(mls)?;
+    let MlsMessageBodyIn::GroupInfo(verifiable) = message.extract() else {
+        return Err(EngineError::UnexpectedMessage);
+    };
+    let provider = OpenMlsRustCrypto::default();
+    let probe_root = blake3::hash(group_info);
+    let principal = format!("@{}", B64.encode(probe_root.as_bytes()));
+    let identity = MemberIdentity::new(principal, "probe")
+        .map_err(|_| EngineError::BadArgument("probe_identity"))?;
+    let seed = *blake3::hash(&[group_info, b"probe-seed"].concat()).as_bytes();
+    let signer = Signer::new(identity, seed);
+    let config = MlsGroupJoinConfig::builder()
+        .use_ratchet_tree_extension(true)
+        .build();
+    let (group, _bundle) = MlsGroup::external_commit_builder()
+        .with_config(config)
+        .build_group(&provider, verifiable, signer.credential.clone())
+        .map_err(mls)?
+        .load_psks(provider.storage())
+        .map_err(mls)?
+        .build(provider.rand(), provider.crypto(), &signer.pair, |_| true)
+        .map_err(mls)?
+        .finalize(&provider)
+        .map_err(mls)?;
+    let probe = signer.member_key();
+    let mut members = group
+        .members()
+        .filter_map(|member| member_of(&member.credential).ok())
+        .filter(|key| key != &probe)
+        .collect::<Vec<_>>();
+    members.sort_by_key(MemberKey::to_wire);
+    Ok(members)
 }
 
 /// Join a group by external Commit against the `GroupInfo` of `target`.

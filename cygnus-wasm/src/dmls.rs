@@ -422,6 +422,19 @@ pub fn dmls_has_group(group_id_json: &str) -> Result<bool, JsError> {
     api::has_group(&registry(), group_id_json).map_err(|error| js(&error))
 }
 
+/// List the `principal:device_id` members of the resulting tree in a Commit's
+/// `group_info`, without touching any held group.
+///
+/// Returns `{status:"ok", members}`. A registry builder uses this to scope
+/// identity state to the tree a Commit produces.
+///
+/// # Errors
+/// Throws for malformed content or `group_info`, or an MLS failure.
+#[wasm_bindgen(js_name = dmlsCommitMembers)]
+pub fn dmls_commit_members(content_json: &str) -> Result<String, JsError> {
+    api::commit_members(content_json).map_err(|error| js(&error))
+}
+
 /// Drop a group from wasm memory. The persisted blob is untouched.
 ///
 /// # Errors
