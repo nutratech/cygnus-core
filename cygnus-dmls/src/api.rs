@@ -18,8 +18,8 @@ use rezzy_json::{to_canonical_string, Object, Value};
 
 use crate::{
     content::{
-        application_plaintext, parse_application_plaintext, ContentError, ExtremityRef,
-        PlanSummary, WelcomeContent,
+        application_plaintext, parse_application_plaintext, CommitContent, ContentError,
+        ExtremityRef, PlanSummary, WelcomeContent,
     },
     engine::{
         self, ApplyCtx, ApplyOutcome, CommitOp, CommitOut, DecryptOutcome, EngineError,

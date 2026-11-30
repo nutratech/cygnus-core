@@ -35,18 +35,27 @@ jobs:
           # target-cpu=native on a different carrier microarchitecture.
           prefix-key: v1-portable
       - run: python3 -m venv .venv-reference-models
-      - run: .venv-reference-models/bin/python -m pip install -r tools/reference_models/requirements.txt
+      - run:
+          .venv-reference-models/bin/python -m pip install -r
+          tools/reference_models/requirements.txt
       - run: .venv-reference-models/bin/python tools/reference_models/check.py
       # check.py rewrites vector files; a dirty tree means they are not
       # reproducible from the vendored models.
       - run: git diff --exit-code -- tests/vectors
       - run: cargo fmt --check
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run:
+          cargo clippy --workspace --all-targets --all-features --locked -- -D
+          warnings
       # Default features are what clients build; state-res is optional.
       - run: cargo test --workspace --locked
       - run: cargo test --workspace --all-features --locked
-      - run: cargo build -p cygnus-wasm --target wasm32-unknown-unknown --release --locked
+      - run:
+          cargo build -p cygnus-wasm --target wasm32-unknown-unknown --release
+          --locked
       - run: cargo install wasm-pack --locked --version 0.13.1
       - run: make wasm
       - run: wasm-pack test --node cygnus-wasm --test signing
-      - run: test -s cygnus-wasm/pkg/cygnus_wasm.js && test -s cygnus-wasm/pkg/cygnus_wasm.d.ts && test -s cygnus-wasm/pkg/cygnus_wasm_bg.wasm
+      - run:
+          test -s cygnus-wasm/pkg/cygnus_wasm.js && test -s
+          cygnus-wasm/pkg/cygnus_wasm.d.ts && test -s
+          cygnus-wasm/pkg/cygnus_wasm_bg.wasm
