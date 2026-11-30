@@ -66,10 +66,10 @@ impl ContentError {
     #[must_use]
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Missing(_) => "missing_field",
+            Self::Missing(_) => "missing",
             Self::Malformed(_) => "malformed",
             Self::Mismatch(_) => "mismatch",
-            Self::TooLarge => "too_large",
+            Self::TooLarge => "content_too_large",
             Self::Canonical => "bad_content",
         }
     }
@@ -256,6 +256,7 @@ impl ExtremityRef {
             ("commit_id", Value::from(b64_encode(&self.id.commit_id))),
         ];
         if let Some(event) = &self.event_id {
+            event_id(event, "event_id")?;
             entries.push(("event_id", Value::from(event.as_str())));
         }
         Ok(object(entries))
@@ -1025,6 +1026,9 @@ pub fn parse_application_plaintext(
 ) -> Result<(String, Value)> {
     let text = std::str::from_utf8(plaintext).map_err(|_| ContentError::Malformed("plaintext"))?;
     let value = Value::parse_strict(text).map_err(|_| ContentError::Malformed("plaintext"))?;
+    if to_canonical_string(&value).map_err(|_| ContentError::Canonical)? != text {
+        return Err(ContentError::Canonical);
+    }
     let Value::Object(entries) = &value else {
         return Err(ContentError::Malformed("plaintext"));
     };

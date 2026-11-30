@@ -225,17 +225,14 @@ fn summarize(
 ///
 /// [`EngineError::BadArgument`] if no state is held or the leaf is unusable.
 pub fn own_identity(entry: &GroupEntry) -> Result<MemberIdentity, EngineError> {
-    let (_, branch) = entry
-        .branches()
-        .next()
-        .ok_or(EngineError::BadArgument("own_leaf"))?;
-    let leaf = branch
-        .group()
-        .own_leaf()
-        .ok_or(EngineError::BadArgument("own_leaf"))?;
-    let key = member_of(leaf.credential())?;
-    MemberIdentity::new(key.principal, key.device_id)
-        .map_err(|_| EngineError::BadArgument("credential"))
+    for (_, branch) in entry.branches() {
+        if let Some(leaf) = branch.group().own_leaf() {
+            let key = member_of(leaf.credential())?;
+            return MemberIdentity::new(key.principal, key.device_id)
+                .map_err(|_| EngineError::BadArgument("credential"));
+        }
+    }
+    Err(EngineError::BadArgument("own_leaf"))
 }
 
 fn verify_own_leaf(group: &MlsGroup, signer: &Signer) -> Result<(), EngineError> {
@@ -244,6 +241,9 @@ fn verify_own_leaf(group: &MlsGroup, signer: &Signer) -> Result<(), EngineError>
         .ok_or(EngineError::BadArgument("own_leaf"))?;
     if leaf.signature_key().as_slice() != signer.signature_key() {
         return Err(EngineError::BadArgument("seed"));
+    }
+    if member_of(leaf.credential())? != signer.member_key() {
+        return Err(EngineError::BadArgument("identity"));
     }
     Ok(())
 }

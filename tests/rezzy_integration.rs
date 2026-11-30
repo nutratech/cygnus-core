@@ -407,7 +407,7 @@ fn combined_entry_point_rejects_a_seal_under_a_mismatched_event_id() {
     // With its computed ID, the event reaches seal authorization.
     assert!(matches!(
         authorize_pdu(&seal, &seal_id, &context, &state, &events),
-        Err(RezzyError::Cygnus(_))
+        Err(RezzyError::Auth(_))
     ));
     let other_id = "$different-id";
     assert_eq!(
@@ -459,12 +459,69 @@ fn seal_must_cite_the_state_its_checks_read() {
         "content": {"sealed_height": 1},
         "auth_events": []
     });
-    let error = validate_auth_event_citations(&seal, &state, &EventMap::new()).unwrap_err();
+    let mut events = EventMap::new();
+    for (id, event_type, state_key) in [
+        ("$server-epoch", "m.room.server_epoch", "~server"),
+        ("$user-epoch", "m.room.user_epoch", CREATOR),
+    ] {
+        let event = state_event(id, event_type, state_key);
+        let mut adapted = adapter_event(&event).unwrap();
+        adapted.event_id = id.to_owned();
+        events.insert(id.to_owned(), adapted);
+    }
+    let error = validate_auth_event_citations(&seal, &state, &events).unwrap_err();
     assert!(
         matches!(error, RezzyError::Auth(_)),
         "uncited state must fail: {error}"
     );
     assert!(error.to_string().contains("must cite"), "{error}");
+}
+
+#[test]
+fn seal_requires_all_cited_state_to_be_present() {
+    let state_event = |id: &str, event_type: &str, state_key: &str| {
+        json!({
+            "event_id": id,
+            "type": event_type,
+            "state_key": state_key,
+            "sender": state_key,
+            "room_id": "!room",
+            "depth": 1,
+            "origin_server_ts": 1,
+            "prev_events": [],
+            "auth_events": [],
+            "content": {}
+        })
+    };
+    let server = state_event("$server-epoch", "m.room.server_epoch", "~server");
+    let user = state_event("$user-epoch", "m.room.user_epoch", CREATOR);
+    let state = RoomAuthState::from_state_events([
+        ("$server-epoch".to_owned(), server.clone()),
+        ("$user-epoch".to_owned(), user.clone()),
+        // The sender's membership is deliberately absent.
+    ])
+    .unwrap();
+    let mut server_event = adapter_event(&server).unwrap();
+    server_event.event_id = "$server-epoch".to_owned();
+    let mut user_event = adapter_event(&user).unwrap();
+    user_event.event_id = "$user-epoch".to_owned();
+    let events = EventMap::from([
+        ("$server-epoch".to_owned(), server_event),
+        ("$user-epoch".to_owned(), user_event),
+    ]);
+    let seal = json!({
+        "type": "m.room.server_seal",
+        "sender": CREATOR,
+        "state_key": "~server",
+        "content": {"sealed_height": 1},
+        "auth_events": ["$server-epoch", "$user-epoch"]
+    });
+    let error = validate_auth_event_citations(&seal, &state, &events).unwrap_err();
+    assert!(
+        matches!(error, RezzyError::Auth(_)),
+        "missing state must fail: {error}"
+    );
+    assert!(error.to_string().contains("m.room.member"), "{error}");
 }
 
 /// A cited event must be stored under its own ID; otherwise a citation of

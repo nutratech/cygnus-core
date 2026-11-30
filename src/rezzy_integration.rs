@@ -250,12 +250,14 @@ fn require_seal_citations(event: &Value, state: &RoomAuthState) -> Result<(), Re
         ("m.room.user_epoch", sender),
         ("m.room.member", sender),
     ] {
-        // A missing dependency already fails the Cygnus check below. Requiring
-        // a citation only when the state contains the event keeps that error
-        // path while closing the bypass for a populated context.
-        let Some(required) = state.state.get_event(event_type, state_key) else {
-            continue;
-        };
+        let required = state
+            .state
+            .get_event(event_type, state_key)
+            .ok_or_else(|| {
+                RezzyError::Auth(format!(
+                    "seal requires current {event_type} for {state_key} in state"
+                ))
+            })?;
         if !cited.contains(required.event_id.as_str()) {
             return Err(RezzyError::Auth(format!(
                 "seal must cite its {event_type} for {state_key} ({})",

@@ -586,6 +586,8 @@ pub fn external_commit(
     let target = extremity_ref(&parse_json(target_json, "target_json")?, true)?;
     let source = parse_json(source_content_json, "group_info_content")?;
     let field = |name: &'static str| source.get(name).and_then(Value::as_str);
+    let parsed_source = CommitContent::parse(wire::COMMIT_EVENT, &source, &group_id)
+        .or_else(|_| CommitContent::parse(wire::MERGE_EVENT, &source, &group_id))?;
     let group_info = decode_bytes(
         field("group_info").ok_or_else(|| bad("group_info"))?,
         "group_info",
@@ -595,7 +597,11 @@ pub fn external_commit(
         field("commit_id").ok_or_else(|| bad("commit_id"))?,
         "commit_id",
     )?;
-    if source_commit != target.id.commit_id || source_epoch != Some(target.id.mls_epoch) {
+    if parsed_source.commit_id() != source_commit
+        || parsed_source.group_info != group_info
+        || source_commit != target.id.commit_id
+        || source_epoch != Some(target.id.mls_epoch)
+    {
         return Err(ApiError {
             code: "mismatch",
             detail: "group_info content is not the target extremity".to_owned(),
@@ -676,11 +682,7 @@ pub fn apply_commit(
     match result {
         Ok(ApplyOutcome::Applied(summary)) => {
             let mut fields = vec![("status", Value::from("applied"))];
-            fields.extend(
-                summary_fields(&summary)
-                    .into_iter()
-                    .filter(|(name, _)| *name != "groupId"),
-            );
+            fields.extend(summary_fields(&summary));
             fields.push(("extremityCount", count));
             text(&obj(fields))
         }
@@ -712,7 +714,10 @@ pub fn join_welcome(
         return reason("rejected", "malformed");
     };
     let group_id = match value.get("group_id").and_then(Value::as_str) {
-        Some(group_id) => decode32(group_id, "group_id")?,
+        Some(group_id) => match decode32(group_id, "group_id") {
+            Ok(group_id) => group_id,
+            Err(_) => return reason("rejected", "malformed"),
+        },
         None => return reason("rejected", "missing"),
     };
     let content = match WelcomeContent::parse(&value, &group_id) {
