@@ -469,11 +469,16 @@ impl DmlsClient {
     /// # Errors
     ///
     /// Returns [`Error::NoGroup`] if this client has no group,
-    /// [`Error::Identity`] if an Add proposal's `KeyPackage` credential is not
-    /// a valid Cygnus identity, or [`Error::Mls`] if proposal storage fails.
+    /// [`Error::Identity`] if an Add proposal's `KeyPackage` credential or an
+    /// Update proposal's leaf credential is not a valid Cygnus identity, or
+    /// [`Error::Mls`] if proposal storage fails.
     pub fn store_proposal(&mut self, proposal: QueuedProposal) -> Result<()> {
-        if let Proposal::Add(add) = proposal.proposal() {
-            validate_add_credential(add.key_package())?;
+        match proposal.proposal() {
+            Proposal::Add(add) => validate_add_credential(add.key_package())?,
+            Proposal::Update(update) => {
+                validate_leaf_credential(update.leaf_node(), "leaf credential")?;
+            }
+            _ => {}
         }
         let group = self.group.as_mut().ok_or(Error::NoGroup)?;
         group
@@ -798,7 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn receive_rejects_a_commit_with_a_non_cygnus_update_proposal() {
+    fn store_proposal_rejects_a_non_cygnus_update() {
         let mut alice = client(ALICE, "ALICE1", 23);
         let mut bob = client(BOB, "BOB1", 24);
         alice
@@ -823,7 +828,49 @@ mod tests {
         else {
             panic!("expected a standalone Update proposal");
         };
-        alice.store_proposal(queued).unwrap();
+        assert!(matches!(
+            alice.store_proposal(queued),
+            Err(Error::Identity("leaf credential"))
+        ));
+        assert!(!alice.group.as_ref().unwrap().has_pending_proposals());
+        assert_eq!(alice.epoch(), Some(1));
+        assert_eq!(bob.epoch(), Some(1));
+    }
+
+    #[test]
+    fn receive_rejects_a_commit_with_a_non_cygnus_update_proposal() {
+        let mut alice = client(ALICE, "ALICE1", 25);
+        let mut bob = client(BOB, "BOB1", 26);
+        alice
+            .create_group(b"cygnus-dmls-bad-update-proposal-commit")
+            .unwrap();
+        let add = alice.add_member(&bob.key_package().unwrap()).unwrap();
+        bob.join_group(&add.welcome).unwrap();
+
+        let parameters = LeafNodeParameters::builder()
+            .with_credential_with_key(CredentialWithKey {
+                credential: BasicCredential::new(b"not-a-cygnus-identity".to_vec()).into(),
+                signature_key: bob.signer.public().to_vec().into(),
+            })
+            .build();
+        let (proposal, _) = bob
+            .group
+            .as_mut()
+            .unwrap()
+            .propose_self_update(&bob.provider, &bob.signer, parameters)
+            .unwrap();
+        let Received::Proposal(queued) = alice.receive(&proposal.to_bytes().unwrap()).unwrap()
+        else {
+            panic!("expected a standalone Update proposal");
+        };
+        // Bypass `store_proposal` to exercise the receive-side check on a
+        // commit that carries the Update proposal.
+        alice
+            .group
+            .as_mut()
+            .unwrap()
+            .store_pending_proposal(alice.provider.storage(), queued)
+            .unwrap();
         let out = alice.commit_pending_proposals().unwrap();
 
         assert!(matches!(
