@@ -569,6 +569,11 @@ pub fn merge(
 /// `GroupInfo`, taken from `source_content_json` (the content of the event that
 /// produced that extremity, whose `commit_id` and `mls_epoch` must match).
 ///
+/// `registry_json` must certify every leaf in the joined tree (historical
+/// certificates are accepted) and the joining device under the active root.
+/// A tree with an uncertified member returns a `rejected` status; nothing is
+/// installed.
+///
 /// # Errors
 ///
 /// [`ApiError`] for bad arguments, a `GroupInfo` that does not belong to the
@@ -610,16 +615,8 @@ pub fn external_commit(
     }
     let roots = registry_from(registry_json)?;
     let (branch, out) = engine::external_commit(&signer, &group_id, &target, &group_info)?;
-    for member in branch.group().members() {
-        let Ok(identity) = engine::member_of(&member.credential) else {
-            return reason("rejected", "uncertified:leaf");
-        };
-        if !roots.certifies_member_key(&identity, &member.signature_key)
-            || (identity == signer.member_key()
-                && !roots.member_key_is_active(&identity, &member.signature_key))
-        {
-            return reason("rejected", "uncertified:leaf");
-        }
+    if engine::verify_tree_members(branch.group(), &signer, &roots).is_err() {
+        return reason("rejected", "uncertified:leaf");
     }
     install_root(registry, group_id, out.commit_id, branch)?;
     let mut fields = vec![
@@ -1074,15 +1071,10 @@ mod tests {
         to_canonical_string(&registry).unwrap()
     }
 
-    fn tree_registry() -> String {
-        let sources = [
-            Value::parse_strict(&certified_registry(1, "A1", 1)).unwrap(),
-            Value::parse_strict(&certified_registry(2, "B1", 2)).unwrap(),
-            Value::parse_strict(&certified_registry(3, "C1", 3)).unwrap(),
-        ];
+    fn combined_registry(sources: &[Value]) -> String {
         let combine = |field: &str| {
-            let mut values = Vec::new();
-            for source in &sources {
+            let mut values: Vec<Value> = Vec::new();
+            for source in sources {
                 values.extend(
                     source
                         .get(field)
@@ -1115,6 +1107,21 @@ mod tests {
             .unwrap()
             .insert("revoked".to_owned(), Value::Array(Vec::new()));
         to_canonical_string(&registry).unwrap()
+    }
+
+    fn tree_registry() -> String {
+        combined_registry(&[
+            Value::parse_strict(&certified_registry(1, "A1", 1)).unwrap(),
+            Value::parse_strict(&certified_registry(2, "B1", 2)).unwrap(),
+            Value::parse_strict(&certified_registry(3, "C1", 3)).unwrap(),
+        ])
+    }
+
+    fn tree_registry_without_bob() -> String {
+        combined_registry(&[
+            Value::parse_strict(&certified_registry(1, "A1", 1)).unwrap(),
+            Value::parse_strict(&certified_registry(3, "C1", 3)).unwrap(),
+        ])
     }
 
     fn json(text: &str) -> Value {
@@ -1432,6 +1439,9 @@ mod tests {
         .unwrap();
         let target = reference(2, &s(&out, "commitId"), "$c2");
         let mut uncertified = Registry::new();
+        // Carol is active and correctly keyed, but Bob's inherited leaf has no
+        // certificate: this isolates inherited-tree certification from the
+        // joiner's own active-root check.
         let rejected = json(
             &external_commit(
                 &mut uncertified,
@@ -1440,7 +1450,7 @@ mod tests {
                 ROOM,
                 &target,
                 &compact(source),
-                &certified_registry(3, "C1", 4),
+                &tree_registry_without_bob(),
             )
             .unwrap(),
         );

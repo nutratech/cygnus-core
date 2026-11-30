@@ -253,6 +253,53 @@ mod tests {
     }
 
     #[test]
+    fn accepts_device_key_under_a_rotated_root_and_rejects_exact_duplicates() {
+        let master = ed25519_zebra::SigningKey::from([7_u8; 32]);
+        let first_root = ed25519_zebra::SigningKey::from([8_u8; 32]);
+        let second_root = ed25519_zebra::SigningKey::from([9_u8; 32]);
+        let device = ed25519_zebra::SigningKey::from([12_u8; 32]);
+        let certificate = |self_signing: &ed25519_zebra::SigningKey| {
+            to_canonical_string(
+                &cygnus_core::cert::DeviceCertificate::issue(
+                    USER,
+                    &master,
+                    self_signing,
+                    "D1",
+                    &device,
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let first = certificate(&first_root);
+        let second = certificate(&second_root);
+        let roots = format!(
+            r#"[{{"principal":"{USER}","userEpochHeight":7,"generation":1,"selfSigningKey":"{}"}},{{"principal":"{USER}","userEpochHeight":7,"generation":2,"selfSigningKey":"{}"}}]"#,
+            B64.encode(key(8)),
+            B64.encode(key(9)),
+        );
+        let registry = |certificates: &str| {
+            let json = format!(
+                r#"{{"masterKeys":[{{"principal":"{USER}","key":"{}"}}],"roots":{roots},"certificates":{certificates},"revoked":[]}}"#,
+                B64.encode(key(7)),
+            );
+            to_canonical_string(&Value::parse_strict(&json).unwrap()).unwrap()
+        };
+        let rotated = format!(
+            r#"[{{"principal":"{USER}","certificate":{first}}},{{"principal":"{USER}","certificate":{second}}}]"#
+        );
+        assert!(parse_registry_json(&registry(&rotated)).is_ok());
+
+        let duplicate = format!(
+            r#"[{{"principal":"{USER}","certificate":{first}}},{{"principal":"{USER}","certificate":{first}}}]"#
+        );
+        assert_eq!(
+            parse_registry_json(&registry(&duplicate)).unwrap_err(),
+            "registry_duplicate_device_key"
+        );
+    }
+
+    #[test]
     fn rejects_malformed_ed25519_master_and_root_keys() {
         let malformed_key = (0..=u8::MAX)
             .map(|byte| [byte; 32])

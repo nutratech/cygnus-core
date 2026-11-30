@@ -92,6 +92,9 @@ impl MemberIdentity {
 
     /// Validate and construct a member identity.
     ///
+    /// A device ID is 1–255 ASCII alphanumeric characters, `.`, `_`, or `-`;
+    /// it cannot contain `:`.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Identity`] if the principal is not a canonical user
@@ -206,6 +209,15 @@ pub struct AddMemberOutput {
     pub commit: Vec<u8>,
     /// Serialized MLS Welcome for the new member.
     pub welcome: Vec<u8>,
+}
+
+/// The result of committing stored standalone proposals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingCommitOutput {
+    /// Serialized MLS Commit for existing members.
+    pub commit: Vec<u8>,
+    /// Serialized MLS Welcome when a stored Add proposal added a member.
+    pub welcome: Option<Vec<u8>>,
 }
 
 /// What a received MLS message contained.
@@ -431,9 +443,17 @@ impl DmlsClient {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::NoGroup`] if this client has no group, or
-    /// [`Error::Mls`] if proposal storage fails.
+    /// Returns [`Error::NoGroup`] if this client has no group,
+    /// [`Error::Identity`] if an Add proposal's `KeyPackage` credential is not
+    /// a valid Cygnus identity, or [`Error::Mls`] if proposal storage fails.
     pub fn store_proposal(&mut self, proposal: QueuedProposal) -> Result<()> {
+        if let Proposal::Add(add) = proposal.proposal() {
+            let leaf = add.key_package().leaf_node();
+            let basic = BasicCredential::try_from(leaf.credential().clone())
+                .map_err(|_| Error::Identity("KeyPackage credential"))?;
+            MemberIdentity::from_credential_bytes(basic.identity())
+                .map_err(|_| Error::Identity("KeyPackage credential"))?;
+        }
         let group = self.group.as_mut().ok_or(Error::NoGroup)?;
         group
             .store_pending_proposal(self.provider.storage(), proposal)
@@ -442,17 +462,23 @@ impl DmlsClient {
 
     /// Commit all accepted standalone proposals currently stored by this client.
     ///
+    /// A stored Add produces a Welcome; it is returned alongside the Commit so
+    /// the caller can deliver it to the new member.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::NoGroup`] if this client has no group, or
     /// [`Error::Mls`] if `OpenMLS` cannot build or merge the Commit.
-    pub fn commit_pending_proposals(&mut self) -> Result<Vec<u8>> {
+    pub fn commit_pending_proposals(&mut self) -> Result<PendingCommitOutput> {
         let group = self.group.as_mut().ok_or(Error::NoGroup)?;
-        let (commit, _welcome, _group_info) = group
+        let (commit, welcome, _group_info) = group
             .commit_to_pending_proposals(&self.provider, &self.signer)
             .map_err(mls)?;
         group.merge_pending_commit(&self.provider).map_err(mls)?;
-        commit.to_bytes().map_err(mls)
+        Ok(PendingCommitOutput {
+            commit: commit.to_bytes().map_err(mls)?,
+            welcome: welcome.map(|w| w.to_bytes()).transpose().map_err(mls)?,
+        })
     }
 
     /// Issue a self-update Commit and merge it locally.
@@ -644,9 +670,72 @@ mod tests {
 
         alice.store_proposal(queued).unwrap();
         assert!(alice.group.as_ref().unwrap().has_pending_proposals());
-        let commit = alice.commit_pending_proposals().unwrap();
+        let out = alice.commit_pending_proposals().unwrap();
+        assert!(out.welcome.is_none());
         assert_eq!(alice.epoch(), Some(2));
-        assert_eq!(bob.receive(&commit).unwrap(), Received::Commit);
+        assert_eq!(bob.receive(&out.commit).unwrap(), Received::Commit);
         assert_eq!(bob.epoch(), Some(2));
+    }
+
+    #[test]
+    fn store_proposal_rejects_a_non_cygnus_add() {
+        let mut alice = client(ALICE, "ALICE1", 14);
+        let mut bob = client(BOB, "BOB1", 15);
+        alice.create_group(b"cygnus-dmls-bad-add").unwrap();
+        let add = alice.add_member(&bob.key_package().unwrap()).unwrap();
+        bob.join_group(&add.welcome).unwrap();
+
+        let provider = OpenMlsRustCrypto::default();
+        let seed = [16_u8; 32];
+        let public = <[u8; 32]>::from(SigningKey::from(seed).verification_key());
+        let pair =
+            SignatureKeyPair::from_raw(SignatureScheme::ED25519, seed.to_vec(), public.to_vec());
+        let credential = CredentialWithKey {
+            credential: BasicCredential::new(b"not-a-cygnus-identity".to_vec()).into(),
+            signature_key: public.to_vec().into(),
+        };
+        let package = KeyPackage::builder()
+            .build(CIPHERSUITE, &provider, &pair, credential)
+            .unwrap();
+        let (proposal, _) = bob
+            .group
+            .as_mut()
+            .unwrap()
+            .propose_add_member(&bob.provider, &bob.signer, package.key_package())
+            .unwrap();
+        let Received::Proposal(queued) = alice.receive(&proposal.to_bytes().unwrap()).unwrap()
+        else {
+            panic!("expected a standalone Add proposal");
+        };
+        assert!(matches!(
+            alice.store_proposal(queued),
+            Err(Error::Identity("KeyPackage credential"))
+        ));
+    }
+
+    #[test]
+    fn stored_add_proposal_returns_a_welcome() {
+        let mut alice = client(ALICE, "ALICE1", 12);
+        let mut bob = client(BOB, "BOB1", 13);
+
+        alice.create_group(b"cygnus-dmls-stored-add").unwrap();
+        let package = bob.key_package().unwrap();
+        let mut bytes = package.as_slice();
+        let package = KeyPackageIn::tls_deserialize(&mut bytes)
+            .unwrap()
+            .validate(alice.provider.crypto(), ProtocolVersion::Mls10)
+            .unwrap();
+        alice
+            .group
+            .as_mut()
+            .unwrap()
+            .propose_add_member(&alice.provider, &alice.signer, &package)
+            .unwrap();
+        assert!(alice.group.as_ref().unwrap().has_pending_proposals());
+        let out = alice.commit_pending_proposals().unwrap();
+        let welcome = out.welcome.expect("an Add proposal produces a Welcome");
+        bob.join_group(&welcome).unwrap();
+        assert_eq!(alice.epoch(), Some(1));
+        assert_eq!(bob.epoch(), Some(1));
     }
 }

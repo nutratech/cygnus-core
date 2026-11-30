@@ -470,8 +470,8 @@ impl RatchetTree {
         Ok(siblings)
     }
 
-    /// The filtered direct path: each nonblank-parent node whose copath
-    /// resolution is nonempty.
+    /// The filtered direct path: each direct-path parent whose copath
+    /// resolution is nonempty, whether or not that parent itself is blank.
     ///
     /// # Errors
     ///
@@ -484,7 +484,8 @@ impl RatchetTree {
             .collect())
     }
 
-    /// Each filtered direct-path node and its copath recipients.
+    /// Each direct-path index whose copath has a nonempty resolution, paired
+    /// with that resolution. The parent itself may be blank.
     ///
     /// # Errors
     ///
@@ -895,6 +896,20 @@ impl Rfc9420Tree {
                 )));
             }
         }
+        // A same-capacity shrink does not enter `RatchetTree::shrink_to`, so
+        // padding parents retained by the new member count must be checked
+        // here. This keeps `shrink_to` from producing a state `with_nodes`
+        // would reject.
+        let keep = 2 * capacity - 1;
+        for (node_index, node) in self.tree.nodes().iter().take(keep).enumerate() {
+            if matches!(node, Some(TreeNode::Parent(_)))
+                && leftmost_leaf(&self.tree, node_index)? >= new_count
+            {
+                return Err(invalid(format!(
+                    "padding parent node {node_index} must be blank"
+                )));
+            }
+        }
         // Validates spanning parents before mutating; a no-op when the
         // capacity does not drop.
         let shrank = self.tree.shrink_to(capacity)?;
@@ -1199,6 +1214,14 @@ mod tests {
         let mut nodes = vec![None; 15];
         nodes[13] = Some(TreeNode::Parent(ParentNode::new(b"padding".to_vec())));
         assert!(Rfc9420Tree::with_nodes(5, Some(nodes)).is_err());
+
+        // A same-capacity shrink must not retain a now-padding parent.
+        let mut retained = Rfc9420Tree::new(8).unwrap();
+        retained
+            .set_parent(13, Some(ParentNode::new(b"padding".to_vec())))
+            .unwrap();
+        assert!(retained.shrink_to(6).is_err());
+        assert_eq!(retained.member_count(), 8);
     }
 
     #[test]
@@ -1279,14 +1302,21 @@ mod tests {
     }
 
     #[test]
-    fn model_parent_hash_chain_uses_the_nearest_parent() {
-        let mut tree = filled_tree(4);
+    fn model_parent_hash_chain_skips_empty_copath_resolutions() {
+        // Leaf 0's structural path is [1, 3, 7]. Blanking leaves 2 and 3 makes
+        // parent 3's copath resolution empty, so the filtered path is [1, 7]
+        // with a gap.
+        let mut tree = filled_tree(8);
+        tree.set_leaf(2, None).unwrap();
+        tree.set_leaf(3, None).unwrap();
         tree.set_parent(1, Some(ParentNode::new(b"p1".to_vec())))
             .unwrap();
-        tree.set_parent(3, Some(ParentNode::new(b"p3".to_vec())))
+        tree.set_parent(7, Some(ParentNode::new(b"p7".to_vec())))
             .unwrap();
-        // The root has no ancestor; its hash covers the path child 1.
-        let root_hash = tree.parent_hash_value(3, &[], 1).unwrap();
+        assert_eq!(tree.filtered_direct_path(0).unwrap(), vec![1, 7]);
+
+        let structural_child = tree.children(7).unwrap().0;
+        let root_hash = tree.parent_hash_value(7, &[], structural_child).unwrap();
         let nearest_hash = tree.parent_hash_value(1, &root_hash, 0).unwrap();
         tree.set_parent(
             1,
@@ -1296,22 +1326,29 @@ mod tests {
             }),
         )
         .unwrap();
-        let leaf = tree.leaf(0).unwrap().unwrap().clone();
-        let committed = LeafNode {
-            source: LeafSource::Commit,
-            parent_hash: nearest_hash.clone(),
-            ..leaf
-        };
-        tree.set_leaf(0, Some(committed)).unwrap();
+        tree.set_leaf(
+            0,
+            Some(LeafNode {
+                source: LeafSource::Commit,
+                parent_hash: nearest_hash,
+                ..tree.leaf(0).unwrap().unwrap().clone()
+            }),
+        )
+        .unwrap();
         assert!(tree.verify_model_parent_hash_chain(0).unwrap());
 
-        // A leaf carrying the root-parent hash is not bound to its nearest
-        // parent and must be rejected.
-        let replayed = LeafNode {
-            parent_hash: root_hash,
-            ..tree.leaf(0).unwrap().unwrap().clone()
-        };
-        tree.set_leaf(0, Some(replayed)).unwrap();
+        // Using the next filtered path node (1) as the structural child
+        // produces a different parent hash: the sibling must come from the
+        // actual child (3) under the root.
+        let wrong_root_hash = tree.parent_hash_value(7, &[], 1).unwrap();
+        tree.set_parent(
+            1,
+            Some(ParentNode {
+                parent_hash: wrong_root_hash,
+                ..ParentNode::new(b"p1".to_vec())
+            }),
+        )
+        .unwrap();
         assert!(!tree.verify_model_parent_hash_chain(0).unwrap());
     }
 

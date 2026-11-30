@@ -198,6 +198,26 @@ pub(crate) fn member_of(credential: &Credential) -> Result<MemberKey, EngineErro
     })
 }
 
+/// Check certificates for the full tree installed by a join operation.
+/// Historical certificates are accepted for existing members, while the
+/// joining device must be active under its current root.
+pub(crate) fn verify_tree_members(
+    group: &MlsGroup,
+    signer: &Signer,
+    registry: &DeviceRootRegistry,
+) -> Result<(), EngineError> {
+    for member in group.members() {
+        let identity = member_of(&member.credential)?;
+        if !registry.certifies_member_key(&identity, &member.signature_key)
+            || (identity == signer.member_key()
+                && !registry.member_key_is_active(&identity, &member.signature_key))
+        {
+            return Err(RegistryError::Rejected("uncertified:leaf").into());
+        }
+    }
+    Ok(())
+}
+
 fn summarize(
     group: &MlsGroup,
     group_id: [u8; 32],
@@ -376,20 +396,7 @@ pub fn join_welcome(
         return Err(EngineError::BadArgument("group_id"));
     }
     verify_own_leaf(&group, signer)?;
-    for member in group.members() {
-        let identity = member_of(&member.credential)?;
-        if !registry.certifies_member_key(&identity, &member.signature_key) {
-            return Err(RegistryError::Rejected("uncertified:leaf").into());
-        }
-        // A joined tree may contain leaves certified under an older root. They
-        // remain usable as historical group state; the joining device itself
-        // must still have a certificate under the currently active root.
-        if identity == signer.member_key()
-            && !registry.member_key_is_active(&identity, &member.signature_key)
-        {
-            return Err(RegistryError::Rejected("uncertified:leaf").into());
-        }
-    }
+    verify_tree_members(&group, signer, registry)?;
     let summary = summarize(&group, *group_id, commit_id)?;
     let mut branch = HeldBranch::new(provider, group);
     branch.set_meta(
@@ -1337,9 +1344,29 @@ pub fn apply_external_commit(
 
     let base_id = parsed.target.id.commit_id;
     let new_id = parsed.commit_id();
+    // A replay for a result this device already holds needs no base state:
+    // verify the signed GroupInfo against that result and the joiner's key.
+    if let Some(held) = entry.branch(&new_id) {
+        let summary = match verify_commit_group_info(
+            held.group(),
+            held.provider(),
+            &verifiable,
+            &ctx.sender,
+            None,
+        ) {
+            Ok(()) if held.epoch() == new_epoch => summarize(held.group(), group_id, new_id)?,
+            Ok(()) => return Ok(ApplyOutcome::Rejected("mismatch:mls_epoch")),
+            Err(RegistryError::Rejected(reason)) => {
+                return Ok(ApplyOutcome::Rejected(reason));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        return Ok(ApplyOutcome::Applied(summary));
+    }
     let resolves = BTreeSet::from([base_id]);
     let joiner = ctx.sender.clone();
     let commit = parsed.commit;
+    let replay_info = verifiable.clone();
 
     let result = entry.apply_with_meta(
         &base_id,
@@ -1398,7 +1425,7 @@ pub fn apply_external_commit(
                 path.signature_key().clone(),
                 group.ciphersuite().signature_algorithm(),
             );
-            let info = verifiable
+            let info = replay_info
                 .verify(provider.crypto(), &key)
                 .map_err(|_| RegistryError::Rejected("mismatch:group_info"))?;
             if info.group_context() != staged.group_context() {
@@ -1428,7 +1455,7 @@ pub fn apply_external_commit(
         },
     );
 
-    finish_apply(entry, result, group_id, new_id)
+    finish_apply(entry, result, group_id, new_id, &verifiable, &ctx.sender)
 }
 
 /// Turn a registry apply result into an [`ApplyOutcome`].
@@ -1440,6 +1467,8 @@ fn finish_apply(
     result: Result<GroupSummary, RegistryError>,
     group_id: [u8; 32],
     new_id: [u8; 32],
+    group_info: &openmls::messages::group_info::VerifiableGroupInfo,
+    sender: &MemberKey,
 ) -> Result<ApplyOutcome, EngineError> {
     Ok(match result {
         Ok(summary) => ApplyOutcome::Applied(summary),
@@ -1447,9 +1476,13 @@ fn finish_apply(
             let held = entry
                 .branch(&new_id)
                 .ok_or(EngineError::BadArgument("state"))?;
-            // A held branch must already carry its metadata; an empty or
-            // undecodable value means the earlier install did not complete.
             BranchMeta::decode(held.meta()).map_err(|e| EngineError::Mls(e.to_string()))?;
+            if group_id_of(held.group())? != group_id
+                || held.group().epoch().as_u64() != group_info.epoch().as_u64()
+            {
+                return Ok(ApplyOutcome::Rejected("mismatch:group_info"));
+            }
+            verify_commit_group_info(held.group(), held.provider(), group_info, sender, None)?;
             ApplyOutcome::Applied(summarize(held.group(), group_id, new_id)?)
         }
         Err(RegistryError::MissingBase) => ApplyOutcome::Deferred("missing_base_state"),
@@ -1490,25 +1523,6 @@ fn apply_event(
     let base_id = parsed.base.id.commit_id;
     let new_id = parsed.commit_id();
     let resolves: BTreeSet<[u8; 32]> = parsed.resolves.iter().map(|r| r.id.commit_id).collect();
-    // Only a merge advertises a plan to reproduce. A plain Commit may still
-    // Add members, so deriving its expected membership from the base branch
-    // would reject a valid Add.
-    let expected_members: Option<BTreeSet<MemberId>> = match (event_type, registry) {
-        (wire::MERGE_EVENT, Some(registry)) => {
-            let ids: Vec<[u8; 32]> = resolves.iter().copied().collect();
-            let plan = match plan_merge(entry, &ids, registry)? {
-                PlanOutcome::Planned(plan) => plan,
-                PlanOutcome::Deferred(reason) => return Ok(ApplyOutcome::Deferred(reason)),
-                PlanOutcome::Rejected(reason) => return Ok(ApplyOutcome::Rejected(reason)),
-            };
-            let summary = PlanSummary::from_plan(&plan)?;
-            if plan.base != parsed.base.id || summary != parsed.plan {
-                return Ok(ApplyOutcome::Rejected("mismatch:plan"));
-            }
-            Some(plan.members.keys().cloned().collect())
-        }
-        _ => None,
-    };
     let base_epoch = parsed.base.id.mls_epoch;
     let target_epoch = parsed.mls_epoch();
     let group_info = match MlsMessageIn::tls_deserialize_exact(&parsed.group_info) {
@@ -1543,6 +1557,25 @@ fn apply_event(
         };
         return Ok(ApplyOutcome::Applied(summary));
     }
+    // Only a merge advertises a plan to reproduce, and only a merge that would
+    // install a new branch needs the full plan check. A replay above returned
+    // before this point, so it still works after the base states were dropped.
+    let expected_members: Option<BTreeSet<MemberId>> = match (event_type, registry) {
+        (wire::MERGE_EVENT, Some(registry)) => {
+            let ids: Vec<[u8; 32]> = resolves.iter().copied().collect();
+            let plan = match plan_merge(entry, &ids, registry)? {
+                PlanOutcome::Planned(plan) => plan,
+                PlanOutcome::Deferred(reason) => return Ok(ApplyOutcome::Deferred(reason)),
+                PlanOutcome::Rejected(reason) => return Ok(ApplyOutcome::Rejected(reason)),
+            };
+            let summary = PlanSummary::from_plan(&plan)?;
+            if plan.base != parsed.base.id || summary != parsed.plan {
+                return Ok(ApplyOutcome::Rejected("mismatch:plan"));
+            }
+            Some(plan.members.keys().cloned().collect())
+        }
+        _ => None,
+    };
     let commit = parsed.commit;
     let sender = ctx.sender.clone();
     let mut adds: Vec<KeyPackage> = Vec::new();
@@ -1664,7 +1697,7 @@ fn apply_event(
         },
     );
 
-    finish_apply(entry, result, group_id, new_id)
+    finish_apply(entry, result, group_id, new_id, &group_info, &ctx.sender)
 }
 
 /// The result of planning a merge over locally held states.

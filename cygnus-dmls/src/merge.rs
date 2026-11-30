@@ -544,6 +544,14 @@ pub fn plan_merge(
                 continue;
             }
             let Some(base_record) = base_record else {
+                let candidate_key = (member_id.clone(), record.leaf.generation);
+                if verified_candidates
+                    .get(&candidate_key)
+                    .is_some_and(|previous| previous != &record.leaf)
+                {
+                    return Err(SAME_GEN_CONFLICT);
+                }
+                verified_candidates.insert(candidate_key, record.leaf.clone());
                 if let Some(existing) = merged.get(member_id) {
                     if existing.leaf != record.leaf {
                         if existing.leaf.generation == record.leaf.generation {
@@ -765,10 +773,13 @@ pub fn external_join_status(
 /// Locally held group states and the currently known extremity set.
 #[derive(Debug, Clone, Default)]
 pub struct DmlsMergeState {
-    /// Held branches by extremity.
+    /// Held branches by extremity, including branches kept only for ancestry.
     pub held: BTreeMap<ExtremityId, Branch>,
     /// The current extremity (tip) set.
     pub extremities: BTreeSet<ExtremityId>,
+    /// Extremities consumed by an observed merge, whether or not their branch
+    /// arrived before the merge.
+    pub consumed: BTreeSet<ExtremityId>,
 }
 
 impl DmlsMergeState {
@@ -779,14 +790,18 @@ impl DmlsMergeState {
     }
 
     /// Record a newly observed branch as a live extremity.
+    ///
+    /// A branch already consumed by an observed merge is retained for
+    /// ancestry queries but does not become a tip; this also covers a branch
+    /// that arrives only after the merge that consumed it.
     pub fn observe_branch(&mut self, branch: Branch) {
-        if self.held.contains_key(&branch.extremity)
-            && !self.extremities.contains(&branch.extremity)
-        {
-            return;
+        let extremity = branch.extremity;
+        let already_dropped = self.consumed.contains(&extremity)
+            || (self.held.contains_key(&extremity) && !self.extremities.contains(&extremity));
+        self.held.insert(extremity, branch);
+        if !already_dropped {
+            self.extremities.insert(extremity);
         }
-        self.extremities.insert(branch.extremity);
-        self.held.insert(branch.extremity, branch);
     }
 
     /// Record a merge branch and drop the extremities it consumed.
@@ -798,14 +813,16 @@ impl DmlsMergeState {
         let consumed: BTreeSet<ExtremityId> = resolves.into_iter().collect();
         branch.resolves.clone_from(&consumed);
         let extremity = branch.extremity;
+        self.consumed.extend(consumed.iter().copied());
         // Re-observing a known merge after a descendant consumed it must not
         // resurrect that merge as a live tip.
-        if self.held.contains_key(&extremity) && !self.extremities.contains(&extremity) {
-            return;
-        }
+        let already_dropped = self.consumed.contains(&extremity)
+            || (self.held.contains_key(&extremity) && !self.extremities.contains(&extremity));
         self.held.insert(extremity, branch);
-        self.extremities =
-            apply_resolved_set(self.extremities.iter().copied(), extremity, &consumed);
+        self.extremities.retain(|id| !consumed.contains(id));
+        if !already_dropped {
+            self.extremities.insert(extremity);
+        }
     }
 
     /// Plan a merge across the current extremity set.
@@ -967,6 +984,20 @@ mod tests {
         state.observe_merge(m2.clone(), [m1.extremity]);
         state.observe_merge(m1, [a.extremity]);
         assert_eq!(state.extremities, BTreeSet::from([m2.extremity]));
+    }
+
+    #[test]
+    fn late_consumed_branch_is_retained_for_ancestry_without_becoming_a_tip() {
+        let a = branch(1, 1, []);
+        let m1 = branch(2, 2, []).with_resolves([a.extremity]);
+        let m2 = branch(3, 3, []).with_resolves([m1.extremity]);
+        let mut state = DmlsMergeState::new();
+        state.observe_merge(m2.clone(), [m1.extremity]);
+        state.observe_merge(m1.clone(), [a.extremity]);
+        state.observe_branch(a.clone());
+        assert_eq!(state.extremities, BTreeSet::from([m2.extremity]));
+        assert!(state.held.contains_key(&m1.extremity));
+        assert!(state.held.contains_key(&a.extremity));
     }
 
     #[test]

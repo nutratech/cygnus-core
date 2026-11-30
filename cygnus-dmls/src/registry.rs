@@ -357,12 +357,13 @@ impl GroupEntry {
     /// # Errors
     ///
     /// [`RegistryError::WrongGroup`] if the branch was built for another group,
-    /// [`RegistryError::AlreadyHeld`] if the commit id is already held, or
-    /// [`RegistryError::ExtremityCap`] if the cap would be exceeded.
+    /// [`RegistryError::AlreadyHeld`] if the commit id is already held,
+    /// [`RegistryError::ExtremityCap`] if the cap would be exceeded, or
+    /// [`RegistryError::BadState`] if the branch metadata is empty.
     pub fn insert_root(
         &mut self,
         commit_id: [u8; 32],
-        mut branch: HeldBranch,
+        branch: HeldBranch,
     ) -> Result<(), RegistryError> {
         if group_id_of(&branch.group)? != self.group_id {
             return Err(RegistryError::WrongGroup);
@@ -374,7 +375,7 @@ impl GroupEntry {
             return Err(RegistryError::ExtremityCap(self.tips.len() + 1));
         }
         if branch.meta.is_empty() {
-            branch.meta = crate::branch_meta::BranchMeta::default().encode();
+            return Err(RegistryError::BadState("branch metadata is missing"));
         }
         let next_seq = self.next_seq()?;
         self.install(commit_id, branch, true);
@@ -508,8 +509,8 @@ impl GroupEntry {
     ///
     /// # Errors
     ///
-    /// Returns [`RegistryError::BadState`] if the serialized entry exceeds
-    /// the import size limit.
+    /// Returns [`RegistryError::BadState`] if branch metadata is undecodable
+    /// or the serialized entry exceeds the import size limit.
     pub fn export(&self) -> Result<Vec<u8>, RegistryError> {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
@@ -518,6 +519,8 @@ impl GroupEntry {
         out.extend_from_slice(&self.group_id);
         put_len(&mut out, self.branches.len());
         for (commit_id, branch) in &self.branches {
+            crate::branch_meta::BranchMeta::decode(&branch.meta)
+                .map_err(|_| RegistryError::BadState("invalid branch metadata"))?;
             out.extend_from_slice(commit_id);
             put_bytes(&mut out, &branch.meta);
             out.push(u8::from(self.tips.contains(commit_id)));
@@ -884,7 +887,9 @@ mod tests {
         let group =
             MlsGroup::new_with_group_id(&provider, &pair, &config, GroupId::from_slice(&GID), cred)
                 .unwrap();
-        (HeldBranch::new(provider, group), pair)
+        let mut branch = HeldBranch::new(provider, group);
+        branch.set_meta(crate::branch_meta::BranchMeta::default().encode());
+        (branch, pair)
     }
 
     fn mls<E: std::fmt::Debug>(e: E) -> RegistryError {
@@ -922,7 +927,9 @@ mod tests {
             .unwrap()
             .into_group(&b_provider)
             .unwrap();
-        (alice, HeldBranch::new(b_provider, bob_group), a_sig, b_sig)
+        let mut bob = HeldBranch::new(b_provider, bob_group);
+        bob.set_meta(crate::branch_meta::BranchMeta::default().encode());
+        (alice, bob, a_sig, b_sig)
     }
 
     fn contains(hay: &[u8], needle: &[u8]) -> bool {

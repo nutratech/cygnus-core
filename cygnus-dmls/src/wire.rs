@@ -1,8 +1,8 @@
 //! Matrix transport constants and identifier derivations for DMLS.
 //!
 //! The event schemas and rules are specified in MSC00FD; the checked-in
-//! [`DMLS WASM API notes`](../../res/dmls-wasm-api.md) describe this
-//! implementation's transport interface. This module owns the parts that
+//! `docs/dmls-wasm-api.md` notes describe this implementation's transport
+//! interface. This module owns the parts that
 //! every implementation must compute identically: the event type names, the
 //! capability flag in `m.room.create`, and the domain-separated BLAKE3
 //! identifiers.
@@ -154,8 +154,8 @@ impl MemberKey {
     ///
     /// Returns [`WireError::MemberKey`] if the value has no colon, the
     /// principal is not a canonical user principal, or the device ID does not
-    /// satisfy `MemberIdentity`'s grammar (1–255 ASCII alphanumeric, `_`, or
-    /// `-` characters).
+    /// satisfy `MemberIdentity`'s grammar (1–255 ASCII alphanumeric, `.`, `_`,
+    /// or `-` characters, but no `:`).
     pub fn parse(value: &str) -> Result<Self, WireError> {
         let (principal, device_id) = value.split_once(':').ok_or(WireError::MemberKey)?;
         let parsed = Principal::parse(principal).map_err(|_| WireError::MemberKey)?;

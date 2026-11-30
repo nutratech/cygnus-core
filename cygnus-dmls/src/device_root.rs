@@ -73,6 +73,7 @@ pub struct DeviceRootRegistry {
     // still identify revoked or rotated leaves. A cert from another root for
     // the same key must not overwrite the active-root certificate.
     devices: BTreeMap<(Vec<u8>, [u8; 32]), CertifiedDevice>,
+    ambiguous_device_keys: BTreeSet<Vec<u8>>,
     revoked: BTreeSet<Vec<u8>>,
 }
 
@@ -185,14 +186,17 @@ impl DeviceRootRegistry {
                 "device certificate does not use an installed device_root",
             ));
         }
-        if self.devices.values().any(|existing| {
-            existing.device_key == device.device_key
-                && (existing.principal != device.principal
-                    || existing.device_id != device.device_id)
-        }) {
-            return Err(uncertified(
-                "device key is already certified for another identity",
-            ));
+        if self
+            .certificates_for_key(&device.device_key)
+            .any(|existing| {
+                existing.principal != device.principal || existing.device_id != device.device_id
+            })
+        {
+            // A certificate does not prove possession of the device signing
+            // key. Keep parsing the registry, but fail closed for this key
+            // instead of making certificate order choose its identity.
+            self.ambiguous_device_keys
+                .insert(device.device_key.to_vec());
         }
         self.devices.insert(
             (device.device_key.to_vec(), device.self_signing_key),
@@ -209,7 +213,9 @@ impl DeviceRootRegistry {
     /// Whether this leaf's device key is certified by the active root.
     #[must_use]
     pub fn is_active(&self, leaf: &LeafNode) -> bool {
-        if self.revoked.contains(leaf.signature_key.as_slice()) {
+        if self.revoked.contains(leaf.signature_key.as_slice())
+            || self.ambiguous_device_keys.contains(&leaf.signature_key)
+        {
             return false;
         }
         let Ok((principal, device_id)) = identity_parts(leaf) else {
@@ -231,6 +237,11 @@ impl DeviceRootRegistry {
     /// certified, is certified for another device, or has no root.
     pub fn identity_of(&self, leaf: &LeafNode) -> Result<PrincipalDevice, MergeError> {
         let (principal, device_id) = identity_parts(leaf)?;
+        if self.ambiguous_device_keys.contains(&leaf.signature_key) {
+            return Err(uncertified(
+                "device key is certified for conflicting identities",
+            ));
+        }
         if !self
             .certificates_for_key(&leaf.signature_key)
             .any(|device| device.principal == principal && device.device_id == device_id)
@@ -280,6 +291,9 @@ impl DeviceRootRegistry {
     /// root. Historical certificates remain recognized after rotation.
     #[must_use]
     pub fn certifies_member_key(&self, member: &crate::wire::MemberKey, key: &[u8]) -> bool {
+        if self.ambiguous_device_keys.contains(key) {
+            return false;
+        }
         self.certificates_for_key(key).any(|device| {
             device.principal == member.principal && device.device_id == member.device_id
         })
@@ -288,7 +302,7 @@ impl DeviceRootRegistry {
     /// Whether a key is currently certified for the named member.
     #[must_use]
     pub fn member_key_is_active(&self, member: &crate::wire::MemberKey, key: &[u8]) -> bool {
-        if self.revoked.contains(key) {
+        if self.revoked.contains(key) || self.ambiguous_device_keys.contains(key) {
             return false;
         }
         let Some(root) = self.roots.get(&member.principal) else {
@@ -646,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn certify_rejects_device_key_reuse_for_another_identity() {
+    fn reused_device_key_is_fail_closed_for_both_identities() {
         let master_a = key(b'm');
         let master_b = key(b'n');
         let self_a = key(b's');
@@ -671,10 +685,27 @@ mod tests {
             .unwrap();
         let conflicting =
             DeviceCertificate::issue(&principal_b, &master_b, &self_b, "D2", &device).unwrap();
-        assert!(matches!(
-            registry.certify(&principal_b, &conflicting),
-            Err(MergeError::UncertifiedDevice(_))
-        ));
+        registry.certify(&principal_b, &conflicting).unwrap();
+
+        let mut leaf_b = LeafNode::new(format!("{principal_b}:D2").into_bytes(), b"hpke".to_vec())
+            .with_generation(0)
+            .with_group_id(GROUP.to_vec());
+        leaf_b.signature_key = public(&device).to_vec();
+        let leaf_a = leaf("hpke", 0, &device);
+        let member_a = crate::wire::MemberKey {
+            principal: PRINCIPAL.to_owned(),
+            device_id: "D1".to_owned(),
+        };
+        let member_b = crate::wire::MemberKey {
+            principal: principal_b,
+            device_id: "D2".to_owned(),
+        };
+        assert!(!registry.is_active(&leaf_a));
+        assert!(!registry.is_active(&leaf_b));
+        assert!(!registry.certifies_member_key(&member_a, &public(&device)));
+        assert!(!registry.certifies_member_key(&member_b, &public(&device)));
+        assert!(registry.identity_of(&leaf_a).is_err());
+        assert!(registry.identity_of(&leaf_b).is_err());
     }
 
     #[test]

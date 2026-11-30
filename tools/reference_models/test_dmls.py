@@ -374,6 +374,81 @@ def check_resolution_and_wire_cost() -> dict:
     }
 
 
+def check_tree_padding_and_parent_hashes() -> None:
+    """Check padding invariants and the nearest-parent hash chain."""
+    tree = RatchetTree(4)
+    for leaf_index in range(4):
+        tree.set_leaf(
+            leaf_index,
+            LeafNode(f"u{leaf_index}".encode(), f"k{leaf_index}".encode()),
+        )
+    tree.set_parent(1, ParentNode(b"p1"))
+    tree.set_parent(3, ParentNode(b"p3"))
+    root_hash = tree._parent_hash_value(3, b"", 1)
+    nearest_hash = tree._parent_hash_value(1, root_hash, 0)
+    tree.set_parent(1, ParentNode(b"p1", parent_hash=root_hash))
+    tree.set_leaf(
+        0,
+        LeafNode(b"u0", b"k0", parent_hash=nearest_hash, source="commit"),
+    )
+    assert tree.verify_model_parent_hash_chain(0)
+    tree.set_leaf(
+        0,
+        LeafNode(b"u0", b"k0", parent_hash=root_hash, source="commit"),
+    )
+    assert not tree.verify_model_parent_hash_chain(0)
+
+    padding_leaf = [None] * 15
+    padding_leaf[12] = LeafNode(b"padding", b"key")
+    try:
+        Rfc9420Tree(5, padding_leaf)
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("padding leaf was accepted")
+
+    padding_parent = [None] * 15
+    padding_parent[13] = ParentNode(b"padding")
+    try:
+        Rfc9420Tree(5, padding_parent)
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("padding parent was accepted")
+
+    tree = Rfc9420Tree(5)
+    try:
+        tree.set_leaf(6, LeafNode(b"padding", b"key"))
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("set_leaf accepted a padding leaf")
+    try:
+        tree.set_parent(13, ParentNode(b"padding"))
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("set_parent accepted a padding parent")
+
+    tree = Rfc9420Tree(8)
+    for leaf_index in range(8):
+        tree.set_leaf(
+            leaf_index,
+            LeafNode(f"u{leaf_index}".encode(), f"k{leaf_index}".encode()),
+        )
+    tree.set_parent(13, ParentNode(b"padding"))
+    try:
+        tree._shrink_to(6)
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("shrink_to retained a padding parent")
+
+
+def test_tree_padding_and_parent_hashes() -> None:
+    check_tree_padding_and_parent_hashes()
+
+
 def check_merge_invariants() -> dict:
     """Check stale generations, equivocation retention, and join outcomes."""
     group_id = b"test-dmls-group"
@@ -1136,9 +1211,14 @@ def check_device_root_resolution_boundary() -> dict:
 
 
 def _populated(tree):
-    for i in range(tree.leaf_count):
+    member_count = (
+        tree.member_count if isinstance(tree, Rfc9420Tree) else tree.leaf_count
+    )
+    for i in range(member_count):
         tree.set_leaf(i, LeafNode(b"u%d" % i, b"k%d" % i))
     for ni in list(tree._children):
+        if isinstance(tree, Rfc9420Tree) and tree._leftmost_leaf(ni) >= member_count:
+            continue
         tree.set_parent(ni, ParentNode(b"p%d" % ni))
     return tree
 
@@ -1818,6 +1898,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     )
     args = parser.parse_args(argv)
 
+    check_tree_padding_and_parent_hashes()
     result = {
         "version": 1,
         "tree_math_source": "mlswg/mls-implementations tree-math vectors",

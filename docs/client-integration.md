@@ -19,8 +19,8 @@ The sibling checkouts use different layers:
 | FluffyChat        | Uses the Dart `matrix` SDK (`^10.0.1`).                                                                                                                                                                                                                        | Add Cygnus to that SDK or provide a Dart FFI binding; then account/device and room-creation UI.                                                 |
 
 The requested `matrix-sdk-rust` path is named `matrix-rust-sdk` in this
-workspace. The six sibling projects were inspected read-only; this plan does not
-modify them.
+workspace. The seven sibling projects were inspected read-only; this plan does
+not modify them.
 
 ## Protocol APIs the core must expose
 

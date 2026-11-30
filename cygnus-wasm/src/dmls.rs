@@ -184,8 +184,10 @@ pub fn dmls_merge(
 /// `targetJson` is the target extremity (`{mls_epoch, commit_id, event_id}`)
 /// and `sourceContentJson` is the content of the event that produced it. Wasm
 /// checks that the source content matches the target and takes `group_info`
-/// from it. `registryJson` must certify the joining device under an active
-/// device root.
+/// from it. `registryJson` must certify every leaf in the joined tree
+/// (historical certificates are accepted) and the joining device under an
+/// active device root. An uncertified tree returns `{status:"rejected",
+/// reason:"uncertified:leaf"}` and installs nothing.
 ///
 /// Returns `{eventType, content, groupId, commitId, epoch, members}`.
 ///
@@ -217,17 +219,22 @@ pub fn dmls_external_commit(
 /// `ctxJson` is `{"senderMember":"<principal:device>","ancestors":[event_id...]}`
 /// (`roomId` may be present and is ignored). `registryJson` is required for
 /// `m.dmls.merge` and `m.dmls.external_commit`; omitting it for either throws
-/// `bad_argument:registry_required`. For `m.dmls.commit`, a registry is
-/// optional for commits without Adds; a commit that adds members without one
-/// returns a rejected status with `uncertified:registry_required`.
+/// `bad_argument:registry_required`.
+///
+/// For `m.dmls.commit`, a registry is optional. A fresh Add without one
+/// returns `rejected` with `uncertified:registry_required`; a replay of an
+/// already-held result (for example, after a Welcome) may return `applied`
+/// without a registry when its `GroupInfo` is validly signed by the session
+/// sender. Malformed `contentJson` for a loaded group returns `rejected` with
+/// reason `malformed`; malformed `ctxJson` throws `bad_argument`.
 ///
 /// Returns `{status:"applied", groupId, commitId, epoch, members,
 /// extremityCount}`, `{status:"deferred", reason, extremityCount}`, or
 /// `{status:"rejected", reason}`.
 ///
 /// # Errors
-/// Throws for malformed arguments, an unknown group, or a missing
-/// `registryJson` for `m.dmls.merge`/`m.dmls.external_commit`.
+/// Throws for malformed `ctxJson` or other arguments, an unknown group, or a
+/// missing `registryJson` for `m.dmls.merge`/`m.dmls.external_commit`.
 #[wasm_bindgen(js_name = dmlsApplyCommit)]
 pub fn dmls_apply_commit(
     group_id_json: &str,

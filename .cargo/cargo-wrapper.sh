@@ -122,15 +122,17 @@ while (($#)); do
 					;;
 			esac
 			;;
-		-Ctarget-cpu=native | -Clink-arg=-fuse-ld=mold | --codegen=target-cpu=native)
+		-Ctarget-cpu=native | -Clink-arg=-fuse-ld=mold | --codegen=target-cpu=native | --codegen=link-arg=-fuse-ld=mold)
 			shift
 			continue
 			;;
 		--codegen)
-			if [[ "${2-}" == target-cpu=native ]]; then
-				shift 2
-				continue
-			fi
+			case "${2-}" in
+				target-cpu=native | link-arg=-fuse-ld=mold)
+					shift 2
+					continue
+					;;
+			esac
 			;;
 	esac
 	FILTERED+=("$1")
