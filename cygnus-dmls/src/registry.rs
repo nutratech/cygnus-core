@@ -395,56 +395,42 @@ impl GroupEntry {
         Ok(())
     }
 
-    /// Apply `f` to a copy of `base` and, only on success, install the result
-    /// as `new_commit_id`, dropping every branch in `resolves`.
-    ///
-    /// The cap is checked on the post-update set
-    /// `(held − resolves) ∪ {new}`, so a merge that reduces the count is never
-    /// blocked by the count it is reducing. `base` survives unless it is in
-    /// `resolves`. On any error the entry is untouched.
-    ///
-    /// # Errors
-    ///
-    /// [`RegistryError::AlreadyHeld`], [`RegistryError::MissingBase`],
-    /// [`RegistryError::MissingBranch`], [`RegistryError::ExtremityCap`], or
-    /// whatever `f` returns.
-    pub fn apply<T>(
+    /// [`Self::apply_with_meta`] with a known commit id, for tests.
+    #[cfg(test)]
+    pub(crate) fn apply<T>(
         &mut self,
         base: &[u8; 32],
         new_commit_id: [u8; 32],
         resolves: &BTreeSet<[u8; 32]>,
         f: impl FnOnce(&mut MlsGroup, &OpenMlsRustCrypto) -> Result<T, RegistryError>,
     ) -> Result<T, RegistryError> {
-        self.apply_with(base, Some(new_commit_id), resolves, |g, p| {
-            Ok((new_commit_id, f(g, p)?))
+        self.apply_with_meta(base, Some(new_commit_id), resolves, |group, provider, _| {
+            Ok((new_commit_id, f(group, provider)?))
         })
     }
 
-    /// Like [`Self::apply`] for a Commit this device produces: the new commit
-    /// id is only known once `f` has built the Commit, so `f` returns it.
+    /// Apply `f` to a copy of `base` and, only on success, install the result
+    /// under the commit id `f` returns, dropping every branch in `resolves`.
+    /// `known_new` is that id when the caller already has it.
     ///
-    /// # Errors
-    ///
-    /// As [`Self::apply`].
-    pub fn apply_with<T>(
-        &mut self,
-        base: &[u8; 32],
-        known_new: Option<[u8; 32]>,
-        resolves: &BTreeSet<[u8; 32]>,
-        f: impl FnOnce(&mut MlsGroup, &OpenMlsRustCrypto) -> Result<([u8; 32], T), RegistryError>,
-    ) -> Result<T, RegistryError> {
-        self.apply_with_meta(base, known_new, resolves, |group, provider, _meta| {
-            f(group, provider)
-        })
-    }
-
-    /// Like [`Self::apply_with`], with access to the new branch's metadata
-    /// bytes before installation.
+    /// The cap is checked on the post-update set
+    /// `(held − resolves) ∪ {new}`, so a merge that reduces the count is never
+    /// blocked by the count it is reducing. `base` survives unless it is in
+    /// `resolves`. On any error the entry is untouched.
     ///
     /// `f` runs on a copy with the base metadata still in place; it may replace
     /// those bytes in the third argument. The branch is installed only after
     /// both `f` and the metadata write succeed, so a metadata failure leaves
     /// the entry untouched.
+    ///
+    /// Crate-private, like every method that hands out a branch's provider: see
+    /// [`Self::export`].
+    ///
+    /// # Errors
+    ///
+    /// [`RegistryError::AlreadyHeld`], [`RegistryError::MissingBase`],
+    /// [`RegistryError::MissingBranch`], [`RegistryError::ExtremityCap`], or
+    /// whatever `f` returns.
     pub(crate) fn apply_with_meta<T>(
         &mut self,
         base: &[u8; 32],
@@ -499,7 +485,7 @@ impl GroupEntry {
     ///
     /// [`RegistryError::MissingBase`] if the branch is not held, or whatever
     /// `f` returns.
-    pub fn update<T>(
+    pub(crate) fn update<T>(
         &mut self,
         commit_id: &[u8; 32],
         f: impl FnOnce(&mut MlsGroup, &OpenMlsRustCrypto) -> Result<T, RegistryError>,
