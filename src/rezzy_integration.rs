@@ -66,14 +66,16 @@ impl fmt::Display for RezzyError {
 impl std::error::Error for RezzyError {}
 
 fn check_state_event_id(event_id: &str, event: &Value) -> Result<(), RezzyError> {
-    let computed_id = crate::envelope::event_id(event)
+    let computed = crate::envelope::event_id(event)
         .map_err(|error| RezzyError::Parse(format!("cannot hash state event: {error}")))?;
-    if computed_id != event_id {
-        return Err(RezzyError::Parse(format!(
-            "state event ID {event_id} does not match its reference hash {computed_id}"
-        )));
+    if computed != event_id {
+        return Err(RezzyError::EventId {
+            given: event_id.to_owned(),
+            computed,
+        });
     }
     Ok(())
+}
 }
 
 /// The room state a server presents to base authorization.
