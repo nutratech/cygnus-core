@@ -716,6 +716,21 @@ mod tests {
     }
 
     #[test]
+    fn an_invalid_committer_is_rejected() {
+        // With no committer, the encoding ends in that field's zero length.
+        let mut prefix = BranchMeta::default().encode();
+        prefix.truncate(prefix.len() - 4);
+        for committer in [&b"not-a-key"[..], &[0xff]] {
+            let mut encoded = prefix.clone();
+            put_bytes(&mut encoded, committer);
+            assert!(matches!(
+                BranchMeta::decode(&encoded),
+                Err(MergeError::Invalid("branch metadata committer"))
+            ));
+        }
+    }
+
+    #[test]
     fn branch_view_carries_members_removed_and_resolves() {
         let mut meta = BranchMeta::default();
         meta.members
