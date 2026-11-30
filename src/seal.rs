@@ -277,6 +277,17 @@ impl SealGraph {
     /// pass only when they are in the seal's causal past.
     #[must_use]
     pub fn cutover_allows(&self, event_id: &str, seal_id: Option<&str>) -> bool {
+        self.cutover_allows_with_ancestors(event_id, seal_id, None)
+    }
+
+    /// [`Self::cutover_allows`] with the seal's causal past optionally
+    /// precomputed for filtering many events.
+    pub(crate) fn cutover_allows_with_ancestors(
+        &self,
+        event_id: &str,
+        seal_id: Option<&str>,
+        seal_ancestors: Option<&BTreeSet<String>>,
+    ) -> bool {
         let (Some(event), Some(seal_id)) = (self.events.get(event_id), seal_id) else {
             return true;
         };
@@ -289,6 +300,9 @@ impl SealGraph {
         if event.signer != seal_event.signer || event.signer_height >= seal.sealed_height {
             return true;
         }
-        self.is_ancestor(event_id, seal_id)
+        seal_ancestors.map_or_else(
+            || self.is_ancestor(event_id, seal_id),
+            |ancestors| ancestors.contains(event_id),
+        )
     }
 }

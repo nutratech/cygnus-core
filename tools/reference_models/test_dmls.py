@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Conformance checks and vector generation for the DMLS reference models.
 
-Run from any directory with ``python3 proposals/test_dmls.py``. The vendored
-upstream tree-math fixture is the conformance oracle; ``dmls_vectors.json``
-stores compact derived metadata, fixture provenance, and DMLS scenarios.
+Run from the repository root with ``python3 tools/reference_models/test_dmls.py``.
+From another working directory, use the script's absolute path. The model
+digests require the ``blake3`` package. The vendored upstream tree-math
+fixture is the conformance oracle; ``dmls_vectors.json`` stores compact derived
+metadata, fixture provenance, and DMLS scenarios.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import shutil
@@ -18,6 +19,7 @@ import sys
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
+import blake3
 import pid_ref as pid_crypto
 from dmls_00fc import (
     DeviceRoot,
@@ -112,9 +114,9 @@ def _make_branch(
 
 
 def _json_digest(value: object) -> str:
-    """Hash canonical compact JSON for reproducible, compact vector records."""
+    """Hash canonical compact JSON with BLAKE3 for reproducible vector records."""
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(encoded).hexdigest()
+    return blake3.blake3(encoded).hexdigest()
 
 
 def build_official_tree_math_vectors() -> List[dict]:
@@ -197,9 +199,9 @@ def build_official_tree_math_vectors() -> List[dict]:
                 "leaf_capacity": leaf_count,
                 "node_count": len(tree.nodes),
                 "root": tree.root,
-                "tree_sha256": _json_digest(shape),
-                "paths_sha256": _json_digest(paths),
-                "vector_sha256": _json_digest(vector),
+                "tree_blake3": _json_digest(shape),
+                "paths_blake3": _json_digest(paths),
+                "vector_blake3": _json_digest(vector),
             }
         )
     return generated
@@ -247,7 +249,7 @@ def build_draft11_tree_math_vectors() -> List[dict]:
                 "leaf_count": leaf_count,
                 "root": tree.root,
                 "node_count": len(tree.nodes),
-                "topology_sha256": _json_digest(
+                "topology_blake3": _json_digest(
                     [
                         {
                             "node": node,
@@ -330,6 +332,13 @@ def check_resolution_and_wire_cost() -> dict:
     tree.set_parent(1, ParentNode(b"p1", unmerged_leaves=(1,)))
     assert tree.resolution(1) == [1, 2]
     assert tree.resolution(1, excluded_leaves={1}) == [1]
+    tree.set_parent(1, ParentNode(b"p1", unmerged_leaves=(3,)))
+    try:
+        tree.resolution(1)
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("unmerged leaf outside the parent subtree was accepted")
 
     try:
         tree.set_leaf(0, ParentNode(b"wrong type"))  # type: ignore[arg-type]
@@ -363,6 +372,91 @@ def check_resolution_and_wire_cost() -> dict:
         "clean_cost_right": clean_right,
         "blanked_cost_right": blanked_right,
     }
+
+
+def check_tree_padding_and_parent_hashes() -> None:
+    """Check padding invariants and the nearest-parent hash chain."""
+    tree = Rfc9420Tree(8)
+    assert not tree._shrink_to(6)
+    assert tree.member_count == 6
+    try:
+        tree._shrink_to(7)
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("_shrink_to accepted a larger member count")
+
+    tree = RatchetTree(4)
+    for leaf_index in range(4):
+        tree.set_leaf(
+            leaf_index,
+            LeafNode(f"u{leaf_index}".encode(), f"k{leaf_index}".encode()),
+        )
+    tree.set_parent(1, ParentNode(b"p1"))
+    tree.set_parent(3, ParentNode(b"p3"))
+    root_hash = tree._parent_hash_value(3, b"", 1)
+    nearest_hash = tree._parent_hash_value(1, root_hash, 0)
+    tree.set_parent(1, ParentNode(b"p1", parent_hash=root_hash))
+    tree.set_leaf(
+        0,
+        LeafNode(b"u0", b"k0", parent_hash=nearest_hash, source="commit"),
+    )
+    assert tree.verify_model_parent_hash_chain(0)
+    tree.set_leaf(
+        0,
+        LeafNode(b"u0", b"k0", parent_hash=root_hash, source="commit"),
+    )
+    assert not tree.verify_model_parent_hash_chain(0)
+
+    padding_leaf = [None] * 15
+    padding_leaf[12] = LeafNode(b"padding", b"key")
+    try:
+        Rfc9420Tree(5, padding_leaf)
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("padding leaf was accepted")
+
+    padding_parent = [None] * 15
+    padding_parent[13] = ParentNode(b"padding")
+    try:
+        Rfc9420Tree(5, padding_parent)
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("padding parent was accepted")
+
+    tree = Rfc9420Tree(5)
+    try:
+        tree.set_leaf(6, LeafNode(b"padding", b"key"))
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("set_leaf accepted a padding leaf")
+    try:
+        tree.set_parent(13, ParentNode(b"padding"))
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("set_parent accepted a padding parent")
+
+    tree = Rfc9420Tree(8)
+    for leaf_index in range(8):
+        tree.set_leaf(
+            leaf_index,
+            LeafNode(f"u{leaf_index}".encode(), f"k{leaf_index}".encode()),
+        )
+    tree.set_parent(13, ParentNode(b"padding"))
+    try:
+        tree._shrink_to(6)
+    except InvalidTree:
+        pass
+    else:
+        raise AssertionError("shrink_to retained a padding parent")
+
+
+def test_tree_padding_and_parent_hashes() -> None:
+    check_tree_padding_and_parent_hashes()
 
 
 def check_merge_invariants() -> dict:
@@ -1127,9 +1221,14 @@ def check_device_root_resolution_boundary() -> dict:
 
 
 def _populated(tree):
-    for i in range(tree.leaf_count):
+    member_count = (
+        tree.member_count if isinstance(tree, Rfc9420Tree) else tree.leaf_count
+    )
+    for i in range(member_count):
         tree.set_leaf(i, LeafNode(b"u%d" % i, b"k%d" % i))
     for ni in list(tree._children):
+        if isinstance(tree, Rfc9420Tree) and tree._leftmost_leaf(ni) >= member_count:
+            continue
         tree.set_parent(ni, ParentNode(b"p%d" % ni))
     return tree
 
@@ -1471,6 +1570,10 @@ def check_leaf_signature_guards():
     # key_package-sourced leaves cannot serve as update candidates
     kp = _signed_leaf(sk, b"alice:D1", b"a3", 3, g, 3, source="key_package")
     expect(SignatureError, old, kp, g, _mock_principal_of, **kw)
+    # A commit leaf binds parent_hash, so changing it invalidates the signature.
+    commit = _signed_leaf(sk, b"alice:D1", b"a4", 3, g, 3, source="commit")
+    assert _ed25519_verifier(commit, 3)
+    assert not _ed25519_verifier(replace(commit, parent_hash=b"root-parent"), 3)
     # generation is a u64
     for bad in (-1, 1 << 64):
         try:
@@ -1805,12 +1908,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     )
     args = parser.parse_args(argv)
 
+    check_tree_padding_and_parent_hashes()
     result = {
         "version": 1,
         "tree_math_source": "mlswg/mls-implementations tree-math vectors",
         "tree_math_fixture": {
             "file": OFFICIAL_TREE_MATH.name,
-            "sha256": hashlib.sha256(OFFICIAL_TREE_MATH.read_bytes()).hexdigest(),
+            "blake3": blake3.blake3(OFFICIAL_TREE_MATH.read_bytes()).hexdigest(),
         },
         "official_tree_math": build_official_tree_math_vectors(),
         "draft11_tree_math": build_draft11_tree_math_vectors(),

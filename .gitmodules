@@ -1,0 +1,3 @@
+[submodule "res"]
+	path = res
+	url = git@nutra.tk:wombat-foundation/cygnus-res.git

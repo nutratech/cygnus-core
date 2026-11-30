@@ -1,0 +1,62 @@
+---
+name: Rust Docs
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  docs:
+    if: github.ref_name == 'main' || github.ref_name == 'master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build rustdoc
+        run: cargo doc --workspace --all-features --no-deps
+      - name: Prepare Pages artifact
+        run: |
+          test -s target/doc/cygnus_core/index.html
+          test -s target/doc/cygnus_dmls/index.html
+          test -s target/doc/cygnus_log/index.html
+          test -s target/doc/cygnus_wasm/index.html
+          cp -a target/doc _site
+          cat > _site/index.html <<'EOF'
+          <!doctype html>
+          <html><head><meta charset="utf-8"><title>Cygnus Rust API</title></head>
+          <body><h1>Cygnus Rust API</h1><ul>
+          <li><a href="cygnus_core/">cygnus-core</a></li>
+          <li><a href="cygnus_dmls/">cygnus-dmls</a></li>
+          <li><a href="cygnus_log/">cygnus-log</a></li>
+          <li><a href="cygnus_wasm/">cygnus-wasm</a></li>
+          </ul></body></html>
+          EOF
+          test -s _site/index.html
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: docs
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

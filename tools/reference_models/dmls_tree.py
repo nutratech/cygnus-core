@@ -20,10 +20,11 @@ rather than MLS TLS encoding.
 
 from __future__ import annotations
 
-import hashlib
 import struct
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Set, Tuple, Union
+
+import blake3
 
 
 class InvalidTree(ValueError):
@@ -74,7 +75,7 @@ def _lp(data: bytes) -> bytes:
 
 
 def _digest(tag: bytes, *parts: bytes) -> bytes:
-    h = hashlib.sha256()
+    h = blake3.blake3()
     h.update(tag)
     for part in parts:
         h.update(_lp(part))
@@ -86,7 +87,11 @@ def leaf_tbs(leaf: LeafNode, leaf_index: Optional[int] = None) -> bytes:
 
     A "key_package" leaf is signed before its slot is known, so ``group_id`` and
     ``leaf_index`` are omitted; "update" and "commit" leaves bind both, so a
-    valid signed leaf cannot be replanted at another position or group.
+    valid signed leaf cannot be replanted at another position or group. A
+    "commit" leaf also binds the stored ``parent_hash``; changing that field
+    invalidates the signature, but the signature does not prove the leaf is
+    under the correct parent in the destination tree. Callers must verify the
+    parent-hash chain separately.
     """
     parts = [
         leaf.source.encode(),
@@ -99,6 +104,8 @@ def leaf_tbs(leaf: LeafNode, leaf_index: Optional[int] = None) -> bytes:
         if leaf_index is None:
             raise InvalidTree("update/commit leaves are signed with a leaf_index")
         parts += [leaf.group_id, leaf_index.to_bytes(4, "big")]
+        if leaf.source == "commit":
+            parts.append(leaf.parent_hash)
     return _digest(b"DMLS-model-leaf-tbs-v1", *parts)
 
 
@@ -252,10 +259,9 @@ class RatchetTree:
             out = [node_index]
             for leaf_index in node.unmerged_leaves:
                 leaf_node_index = self.leaf_node_index(leaf_index)
-                if (
-                    leaf_index not in excluded_leaves
-                    and self.leaf(leaf_index) is not None
-                ):
+                if node_index not in self.direct_path(leaf_index):
+                    raise InvalidTree("unmerged leaf is outside parent subtree")
+                if leaf_index not in excluded_leaves and self.leaf(leaf_index) is not None:
                     out.append(leaf_node_index)
             return out
         if node_index not in self._children:
@@ -362,15 +368,13 @@ class RatchetTree:
                 self._tree_hash(self._children[node_index][0], excluded_leaves),
                 self._tree_hash(self._children[node_index][1], excluded_leaves),
             )
-        excluded = set(excluded_leaves)
-        excluded.update(node.unmerged_leaves)
         left, right = self._children[node_index]
         return _digest(
             b"DMLS-model-parent-v1",
             node.encryption_key,
             node.parent_hash,
-            self._tree_hash(left, excluded),
-            self._tree_hash(right, excluded),
+            self._tree_hash(left, excluded_leaves),
+            self._tree_hash(right, excluded_leaves),
         )
 
     def tree_hash(self) -> bytes:
@@ -429,7 +433,7 @@ class RatchetTree:
             expected_by_parent[parent_index] = value
             ancestor_hash = value
 
-        return leaf.parent_hash == expected_by_parent[path[-1]]
+        return leaf.parent_hash == expected_by_parent[path[0]]
 
 
 def rfc9420_capacity(member_count: int) -> int:
@@ -458,6 +462,28 @@ class Rfc9420Tree(RatchetTree):
         self.member_count = member_count
         self.capacity = rfc9420_capacity(member_count)
         super().__init__(self.capacity, nodes)
+        for leaf_index in range(self.member_count, self.capacity):
+            if self.leaf(leaf_index) is not None:
+                raise InvalidTree(f"padding leaf {leaf_index} must be blank")
+        for node_index, node in enumerate(self.nodes):
+            if isinstance(node, ParentNode) and self._leftmost_leaf(node_index) >= self.member_count:
+                raise InvalidTree(f"padding parent node {node_index} must be blank")
+
+    def _leftmost_leaf(self, node_index: int) -> int:
+        while node_index in self._children:
+            node_index = self._children[node_index][0]
+        return node_index // 2
+
+    def set_leaf(self, leaf_index: int, node: Optional[LeafNode]) -> None:
+        if node is not None and leaf_index >= self.member_count:
+            raise InvalidTree(f"leaf {leaf_index} is padding and must stay blank")
+        super().set_leaf(leaf_index, node)
+
+    def set_parent(self, node_index: int, node: Optional[ParentNode]) -> None:
+        self.children(node_index)
+        if node is not None and self._leftmost_leaf(node_index) >= self.member_count:
+            raise InvalidTree(f"parent node {node_index} is in padding and must stay blank")
+        super().set_parent(node_index, node)
 
     @property
     def depth(self) -> int:
@@ -474,11 +500,27 @@ class Rfc9420Tree(RatchetTree):
         The kept left subtree keeps its node indices and spans; the old root and
         right half are dropped, so nothing is blanked.
         """
+        if new_count > self.member_count:
+            raise InvalidTree("_shrink_to cannot increase the member count")
         capacity = rfc9420_capacity(new_count)
+        keep = 2 * capacity - 1
+        for leaf_index in range(new_count, self.member_count):
+            if self.leaf(leaf_index) is not None:
+                raise InvalidTree(
+                    f"leaf {leaf_index} past the new member count is not blank"
+                )
+        for node_index, node in enumerate(self.nodes[:keep]):
+            if (
+                isinstance(node, ParentNode)
+                and self._leftmost_leaf(node_index) >= new_count
+            ):
+                raise InvalidTree(
+                    f"parent {node_index} is in padding and must stay blank"
+                )
         self.member_count = new_count
         if capacity >= self.capacity:
             return False
-        self.nodes = self.nodes[: 2 * capacity - 1]
+        self.nodes = self.nodes[:keep]
         self.capacity = capacity
         self.leaf_count = capacity
         self._children = {}
