@@ -6,8 +6,10 @@
 //! is captured once instead of derived. The blob is unreleased and mutates in
 //! place, so regenerate it whenever the v1 layout changes:
 //!
+//! Regenerate explicitly with:
+//!
 //! ```text
-//! CYGNUS_REGEN_BLOB_VECTOR=1 cargo test -p cygnus-dmls --test blob_vector
+//! cargo test -p cygnus-dmls --test blob_vector regenerate_fixture -- --ignored
 //! ```
 //!
 //! The seeds in the fixture are test constants; the blob holds no real secret.
@@ -45,15 +47,18 @@ fn generate() -> String {
         &bytes,
     )
     .unwrap();
-    B64.encode(entry.export())
+    B64.encode(entry.export().unwrap())
 }
 
 fn fixture() -> Vec<u8> {
-    if std::env::var_os("CYGNUS_REGEN_BLOB_VECTOR").is_some() {
-        std::fs::write(FIXTURE, generate()).unwrap();
-    }
     let text = std::fs::read_to_string(FIXTURE).expect("fixture (see module docs to regenerate)");
     B64.decode(text.trim()).unwrap()
+}
+
+#[test]
+#[ignore = "explicit single-writer fixture regeneration"]
+fn regenerate_fixture() {
+    std::fs::write(FIXTURE, generate()).unwrap();
 }
 
 /// Re-seal a mutated body with a valid trailing hash.

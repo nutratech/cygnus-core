@@ -252,7 +252,7 @@ fn phase_batched_remove(n: usize, k: usize, m: usize, packages: &mut Vec<Package
         epoch,
         ..
     } = setup(n, m, packages);
-    println!("  exported state: {}", mb(entry.export().len()));
+    println!("  exported state: {}", mb(entry.export().unwrap().len()));
     let fork_started = Instant::now();
     let forked = entry.branch(&commit_id).unwrap().fork().unwrap();
     println!(
@@ -321,6 +321,8 @@ fn phase_concurrent_merge(n: usize, m: usize, packages: &mut Vec<Package>) {
         ..
     } = setup(n, m, packages);
     let mut tips = Vec::with_capacity(m);
+    let mut join_roots = None;
+    let join_registry = registry(n, &mut join_roots);
     let concurrent = Instant::now();
     for joiner in 1..=m {
         let (branch, _) = engine::join_welcome(
@@ -329,6 +331,7 @@ fn phase_concurrent_merge(n: usize, m: usize, packages: &mut Vec<Package>) {
             &welcome,
             &GROUP_ID,
             base_commit,
+            join_registry,
         )
         .unwrap();
         let mut peer = GroupEntry::new(GROUP_ID);

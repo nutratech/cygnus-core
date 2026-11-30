@@ -119,6 +119,13 @@ impl BranchMeta {
                     leaf.source = LeafSource::KeyPackage;
                     // A rejoining device is no longer removed on this branch.
                     self.removed.remove(&member_id);
+                    if self
+                        .members
+                        .get(&member_id)
+                        .is_none_or(|record| record.origin != LeafOrigin::ExternalCommit)
+                    {
+                        self.external_joiners.remove(&member_id);
+                    }
                     self.members.insert(
                         member_id,
                         LeafRecord::new(leaf)
@@ -151,13 +158,8 @@ impl BranchMeta {
         let updates = commit.updates;
         let removes = commit.removes;
         let update_path = commit.update_path;
-        for package in adds {
-            self.insert_added(group, group_id, package.leaf_node())?;
-        }
-        for leaf in updates {
-            let identity = identity_of_leaf(leaf)?;
-            self.replace_update(group, group_id, epoch, &identity, leaf)?;
-        }
+        // Resolve removals against the pre-Commit member slots before looking
+        // up Adds in the post-Commit group, where slots may have been reused.
         for removed in removes {
             let target = self
                 .members
@@ -169,6 +171,13 @@ impl BranchMeta {
                     self.removed.insert(target, record.leaf);
                 }
             }
+        }
+        for package in adds {
+            self.insert_added(group, group_id, package.leaf_node())?;
+        }
+        for leaf in updates {
+            let identity = identity_of_leaf(leaf)?;
+            self.replace_update(group, group_id, epoch, &identity, leaf)?;
         }
         if let Some(leaf) = update_path {
             self.replace_update(group, group_id, epoch, sender, leaf)?;
@@ -237,6 +246,13 @@ impl BranchMeta {
         let (member_id, mut reduced) = reduced_leaf(&identity, leaf, group_id)?;
         reduced.source = LeafSource::KeyPackage;
         self.removed.remove(&member_id);
+        if self
+            .members
+            .get(&member_id)
+            .is_none_or(|record| record.origin != LeafOrigin::ExternalCommit)
+        {
+            self.external_joiners.remove(&member_id);
+        }
         self.members.insert(
             member_id,
             LeafRecord::new(reduced)
@@ -364,7 +380,10 @@ fn leaf_from_member(
         member_id,
         ReducedLeaf {
             identity: format!("{}:{}", identity.principal, identity.device_id).into_bytes(),
-            encryption_key: member.encryption_key.clone(),
+            encryption_key: member
+                .encryption_key
+                .tls_serialize_detached()
+                .map_err(|_| MergeError::Invalid("member encryption key serialization"))?,
             parent_hash: Vec::new(),
             source: LeafSource::KeyPackage,
             generation: 0,

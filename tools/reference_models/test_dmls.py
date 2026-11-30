@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Conformance checks and vector generation for the DMLS reference models.
 
-Run from any directory with ``python3 proposals/test_dmls.py`` (the model
-digests require the ``blake3`` package). The vendored upstream tree-math
+Run from the repository root with ``python3 tools/reference_models/test_dmls.py``.
+From another working directory, use the script's absolute path. The model
+digests require the ``blake3`` package. The vendored upstream tree-math
 fixture is the conformance oracle; ``dmls_vectors.json`` stores compact derived
 metadata, fixture provenance, and DMLS scenarios.
 """

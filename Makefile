@@ -29,6 +29,7 @@ test: ##H Run tests
 
 .PHONY: cov
 cov: ##H Test coverage (native crates; needs cargo-llvm-cov); HTML in target/llvm-cov/html
+	$(CARGO) llvm-cov clean --workspace
 	$(CARGO) llvm-cov --workspace --exclude cygnus-wasm --all-features --no-report
 	$(CARGO) llvm-cov report -p cygnus-core -p cygnus-dmls --html
 	$(CARGO) llvm-cov report -p cygnus-core -p cygnus-dmls --summary-only

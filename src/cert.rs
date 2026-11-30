@@ -84,8 +84,9 @@ impl DeviceCertificate {
     /// [`DeviceCertificate::parse_and_verify`] accepts for the master key.
     ///
     /// # Errors
-    /// Returns [`Error::Principal`] if `sender` is not a canonical user
-    /// principal and [`Error::Certificate`] for an invalid `device_id`.
+    /// Returns [`Error::Principal`] or [`Error::Base64`] if `sender` is not a
+    /// canonical user principal, and [`Error::Certificate`] for an invalid
+    /// `device_id`.
     pub fn issue(
         sender: &str,
         master: &SigningKey,

@@ -32,6 +32,15 @@ jobs:
           test -s target/doc/cygnus_core/index.html
           test -s target/doc/cygnus_dmls/index.html
           cp -a target/doc _site
+          cat > _site/index.html <<'EOF'
+          <!doctype html>
+          <html><head><meta charset="utf-8"><title>Cygnus Rust API</title></head>
+          <body><h1>Cygnus Rust API</h1><ul>
+          <li><a href="cygnus_core/">cygnus-core</a></li>
+          <li><a href="cygnus_dmls/">cygnus-dmls</a></li>
+          </ul></body></html>
+          EOF
+          test -s _site/index.html
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

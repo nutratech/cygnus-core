@@ -29,6 +29,31 @@ fn contains(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len()).any(|w| w == needle)
 }
 
+fn json_contains_seed(value: &rezzy_json::Value, seed: &[u8]) -> bool {
+    match value {
+        rezzy_json::Value::Array(items) => {
+            (items.len() == seed.len()
+                && items
+                    .iter()
+                    .zip(seed)
+                    .all(|(item, byte)| item.as_u64() == Some(u64::from(*byte))))
+                || items.iter().any(|item| json_contains_seed(item, seed))
+        }
+        rezzy_json::Value::Object(object) => {
+            object.values().any(|item| json_contains_seed(item, seed))
+        }
+        _ => false,
+    }
+}
+
+fn leaks_seed(bytes: &[u8], seed: &[u8]) -> bool {
+    contains(bytes, seed)
+        || std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| rezzy_json::Value::parse(text).ok())
+            .is_some_and(|value| json_contains_seed(&value, seed))
+}
+
 #[test]
 fn group_round_trips_through_a_values_snapshot_without_the_seed() {
     let seed = [0x5A_u8; 32];
@@ -52,8 +77,23 @@ fn group_round_trips_through_a_values_snapshot_without_the_seed() {
     let snap = snapshot(&a);
     assert!(!snap.is_empty());
     for (k, v) in &snap {
-        assert!(!contains(k, &seed) && !contains(v, &seed), "seed leaked");
+        assert!(
+            !leaks_seed(k, &seed) && !leaks_seed(v, &seed),
+            "seed leaked"
+        );
     }
+
+    // Positive control: once the signer is stored, the check must notice the
+    // seed even when the provider serializes it as a JSON array.
+    let positive = OpenMlsRustCrypto::default();
+    signer.store(positive.storage()).expect("store signer");
+    let positive_snap = snapshot(&positive);
+    assert!(
+        positive_snap
+            .iter()
+            .any(|(_, value)| leaks_seed(value, &seed)),
+        "seed-detection control did not detect a stored signer"
+    );
 
     let b = restore(&snap);
     let mut g2 = MlsGroup::load(b.storage(), &gid)

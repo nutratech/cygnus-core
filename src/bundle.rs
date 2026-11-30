@@ -8,9 +8,38 @@ use crate::{
     link::{Body, Kind, Link, Payload},
     Error, Principal,
 };
+
+fn verify_burn_anchor(
+    event: &rezzy_json::Value,
+    anchor: &VerifiedEpoch,
+) -> Result<Principal, Error> {
+    let object = event
+        .as_object()
+        .ok_or(Error::Epoch("event must be an object"))?;
+    let expected_kind = match string(object.get("type"))? {
+        "m.room.server_epoch" => Kind::Server,
+        "m.room.user_epoch" => Kind::User,
+        _ => return Err(Error::Epoch("unsupported epoch event type")),
+    };
+    let principal = Principal::parse(string(object.get("state_key"))?)?;
+    if principal != anchor.principal
+        || principal.kind != expected_kind
+        || anchor.status != EpochStatus::Active
+    {
+        return Err(Error::Epoch("burn anchor does not match active principal"));
+    }
+    Ok(principal)
+}
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 
 use std::collections::BTreeMap;
+
+fn verify_epoch_event_identity(event: &rezzy_json::Value, event_id: &str) -> Result<(), Error> {
+    if computed_event_id(event).map_err(|_| Error::CanonicalJson)? != event_id {
+        return Err(Error::Epoch("event ID does not match reference hash"));
+    }
+    Ok(())
+}
 
 /// Unstable room-version identifier used by the current MSC00FC vectors.
 pub const ROOM_VERSION: &str = "tk.nutra.cygnus.12";
@@ -369,6 +398,45 @@ pub struct EpochParts {
     pub ancestors: Vec<ActiveAncestor>,
 }
 
+fn burn_parent_and_bridge(
+    content: &rezzy_json::Object,
+    expected_kind: Kind,
+    tip: &Link,
+    fork_height: u64,
+    current_height: u64,
+) -> Result<(Link, Vec<Link>), Error> {
+    let parent_bytes = decode_b64(string(content.get("parent"))?)?;
+    let parent_body = Body::parse_exact(&parent_bytes)?;
+    let parent_digest: [u8; 32] = *blake3::hash(&parent_bytes).as_bytes();
+    let parent = Link {
+        body: parent_body,
+        body_bytes: parent_bytes,
+        trailer: Vec::new(),
+    };
+    let bridge = parse_link_slice(content.get("bridge"), expected_kind, Some(tip))?;
+    if fork_height == current_height {
+        if !bridge.is_empty() {
+            return Err(Error::Epoch("bridge must be empty at the current tip"));
+        }
+        if parent_digest != tip.body.prev || string(content.get("branch_a"))?.is_empty() {
+            return Err(Error::Epoch(
+                "parent or branch_a does not anchor to the tip",
+            ));
+        }
+    } else {
+        let required = fork_height - 1 - current_height;
+        if bridge.len() as u64 != required {
+            return Err(Error::Epoch("bridge length does not reach the fork parent"));
+        }
+        crate::link::verify_slice(tip, &bridge)?;
+        let expected_parent = bridge.last().unwrap_or(tip);
+        if parent_digest != expected_parent.digest() {
+            return Err(Error::Epoch("parent does not continue the anchored chain"));
+        }
+    }
+    Ok((parent, bridge))
+}
+
 #[cfg(feature = "test-support")]
 impl VerifiedEpoch {
     /// Build an epoch without verifying anything. Test use only.
@@ -494,9 +562,7 @@ impl VerifiedEpoch {
         previous: Option<&Self>,
     ) -> Result<Self, Error> {
         let event_id = event_id.into();
-        if computed_event_id(event).map_err(|_| Error::CanonicalJson)? != event_id {
-            return Err(Error::Epoch("event ID does not match reference hash"));
-        }
+        verify_epoch_event_identity(event, &event_id)?;
         let object = event
             .as_object()
             .ok_or(Error::Epoch("event must be an object"))?;
@@ -576,25 +642,12 @@ impl VerifiedEpoch {
         anchor: &Self,
     ) -> Result<Self, Error> {
         let event_id = event_id.into();
-        if computed_event_id(event).map_err(|_| Error::CanonicalJson)? != event_id {
-            return Err(Error::Epoch("event ID does not match reference hash"));
-        }
+        verify_epoch_event_identity(event, &event_id)?;
+        let principal = verify_burn_anchor(event, anchor)?;
+        let expected_kind = principal.kind;
         let object = event
             .as_object()
             .ok_or(Error::Epoch("event must be an object"))?;
-        let event_type = string(object.get("type"))?;
-        let expected_kind = match event_type {
-            "m.room.server_epoch" => Kind::Server,
-            "m.room.user_epoch" => Kind::User,
-            _ => return Err(Error::Epoch("unsupported epoch event type")),
-        };
-        let principal = Principal::parse(string(object.get("state_key"))?)?;
-        if principal != anchor.principal
-            || principal.kind != expected_kind
-            || anchor.status != EpochStatus::Active
-        {
-            return Err(Error::Epoch("burn anchor does not match active principal"));
-        }
         let content = object
             .get("content")
             .and_then(rezzy_json::Value::as_object)
@@ -611,35 +664,8 @@ impl VerifiedEpoch {
         if fork_height < 1 || fork_height < current_height {
             return Err(Error::Epoch("burn fork is below the current tip"));
         }
-        let parent_bytes = decode_b64(string(content.get("parent"))?)?;
-        let parent_body = Body::parse_exact(&parent_bytes)?;
-        let parent_digest: [u8; 32] = *blake3::hash(&parent_bytes).as_bytes();
-        let parent = Link {
-            body: parent_body,
-            body_bytes: parent_bytes,
-            trailer: Vec::new(),
-        };
-        let bridge = parse_link_slice(content.get("bridge"), expected_kind, Some(tip))?;
-        if fork_height == current_height {
-            if !bridge.is_empty() {
-                return Err(Error::Epoch("bridge must be empty at the current tip"));
-            }
-            if parent_digest != tip.body.prev || string(content.get("branch_a"))?.is_empty() {
-                return Err(Error::Epoch(
-                    "parent or branch_a does not anchor to the tip",
-                ));
-            }
-        } else {
-            let required = fork_height - 1 - current_height;
-            if bridge.len() as u64 != required {
-                return Err(Error::Epoch("bridge length does not reach the fork parent"));
-            }
-            crate::link::verify_slice(tip, &bridge)?;
-            let expected_parent = bridge.last().unwrap_or(tip);
-            if parent_digest != expected_parent.digest() {
-                return Err(Error::Epoch("parent does not continue the anchored chain"));
-            }
-        }
+        let (parent, bridge) =
+            burn_parent_and_bridge(content, expected_kind, tip, fork_height, current_height)?;
         let branch_a = Link::from_b64(string(content.get("branch_a"))?)?;
         let branch_b = Link::from_b64(string(content.get("branch_b"))?)?;
         branch_a.verify_successor(&parent)?;

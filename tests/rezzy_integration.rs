@@ -413,6 +413,7 @@ fn combined_entry_point_rejects_a_seal_under_a_mismatched_event_id() {
     });
     cygnus_core::envelope::set_content_hash(&mut seal).unwrap();
     let seal_id = cygnus_core::envelope::event_id(&seal).unwrap();
+    seal["event_id"] = seal_id.clone().into();
     let context = AuthContext::default();
     let state = RoomAuthState::default();
     let events = EventMap::new();

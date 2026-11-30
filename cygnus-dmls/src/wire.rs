@@ -12,6 +12,8 @@
 use cygnus_core::{Kind, Principal};
 use rezzy_json::Value;
 
+use crate::MemberIdentity;
+
 /// Application-message algorithm in `m.room.encrypted`.
 pub const ALGORITHM: &str = "tk.nutra.cygnus.dmls.v1";
 
@@ -133,8 +135,9 @@ pub fn room_uses_dmls(create_content: &Value) -> bool {
 
 /// A `"<principal>:<device_id>"` member key used in `plan` metadata.
 ///
-/// The principal never contains `:`, so the split is at the last colon. This is
-/// the same pair as [`crate::MemberIdentity`], but in the compact transport form.
+/// The principal never contains `:`, so the split is at the first colon and a
+/// device ID may itself contain colons. This is the same pair as
+/// [`crate::MemberIdentity`], but in the compact transport form.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MemberKey {
     /// Canonical user principal.
@@ -151,11 +154,12 @@ impl MemberKey {
     /// Returns [`WireError::MemberKey`] if the value has no colon, the
     /// principal is not a canonical user principal, or the device ID is empty.
     pub fn parse(value: &str) -> Result<Self, WireError> {
-        let (principal, device_id) = value.rsplit_once(':').ok_or(WireError::MemberKey)?;
+        let (principal, device_id) = value.split_once(':').ok_or(WireError::MemberKey)?;
         let parsed = Principal::parse(principal).map_err(|_| WireError::MemberKey)?;
         if parsed.kind != Kind::User || device_id.is_empty() {
             return Err(WireError::MemberKey);
         }
+        MemberIdentity::new(principal, device_id).map_err(|_| WireError::MemberKey)?;
         Ok(Self {
             principal: principal.to_owned(),
             device_id: device_id.to_owned(),
@@ -237,10 +241,14 @@ mod tests {
     }
 
     #[test]
-    fn member_keys_split_at_the_last_colon() {
+    fn member_keys_split_at_the_principal_boundary() {
         let key = MemberKey::parse(&format!("{ALICE}:ALICE1")).unwrap();
         assert_eq!(key.principal, ALICE);
         assert_eq!(key.device_id, "ALICE1");
+        assert_eq!(
+            MemberKey::parse(&format!("{ALICE}:A:B")),
+            Err(WireError::MemberKey)
+        );
         assert_eq!(key.to_wire(), format!("{ALICE}:ALICE1"));
 
         assert_eq!(MemberKey::parse("no-colon"), Err(WireError::MemberKey));

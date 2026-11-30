@@ -67,7 +67,10 @@ pub struct CertifiedDevice {
 pub struct DeviceRootRegistry {
     master_keys: BTreeMap<String, [u8; 32]>,
     roots: BTreeMap<String, DeviceRoot>,
-    devices: BTreeMap<Vec<u8>, CertifiedDevice>,
+    // Keep historical certificates by device key so resolve/identity_of can
+    // still identify revoked or rotated leaves. A cert from another root for
+    // the same key must not overwrite the active-root certificate.
+    devices: BTreeMap<(Vec<u8>, [u8; 32]), CertifiedDevice>,
     revoked: BTreeSet<Vec<u8>>,
 }
 
@@ -157,8 +160,10 @@ impl DeviceRootRegistry {
             device_key: verified.device_key,
             self_signing_key: verified.self_signing_key,
         };
-        self.devices
-            .insert(device.device_key.to_vec(), device.clone());
+        self.devices.insert(
+            (device.device_key.to_vec(), device.self_signing_key),
+            device.clone(),
+        );
         Ok(device)
     }
 
@@ -170,21 +175,18 @@ impl DeviceRootRegistry {
     /// Whether this leaf's device key is certified by the active root.
     #[must_use]
     pub fn is_active(&self, leaf: &LeafNode) -> bool {
-        let Some(device) = self.devices.get(&leaf.signature_key) else {
-            return false;
-        };
-        if self.revoked.contains(&leaf.signature_key) {
+        if self.revoked.contains(leaf.signature_key.as_slice()) {
             return false;
         }
-        let Some(root) = self.roots.get(&device.principal) else {
+        let Ok((principal, device_id)) = identity_parts(leaf) else {
             return false;
         };
-        if device.self_signing_key != root.self_signing_key {
+        let Some(root) = self.roots.get(&principal) else {
             return false;
-        }
-        identity_parts(leaf).is_ok_and(|(principal, device_id)| {
-            device.principal == principal && device.device_id == device_id
-        })
+        };
+        self.devices
+            .get(&(leaf.signature_key.clone(), root.self_signing_key))
+            .is_some_and(|device| device.principal == principal && device.device_id == device_id)
     }
 
     /// Resolve identity from a once-certified device, active or not.
@@ -195,13 +197,13 @@ impl DeviceRootRegistry {
     /// certified, is certified for another device, or has no root.
     pub fn identity_of(&self, leaf: &LeafNode) -> Result<PrincipalDevice, MergeError> {
         let (principal, device_id) = identity_parts(leaf)?;
-        let device = self
-            .devices
-            .get(&leaf.signature_key)
-            .ok_or_else(|| uncertified("leaf signature key was never certified"))?;
-        if device.principal != principal || device.device_id != device_id {
+        if !self.devices.iter().any(|((key, _), device)| {
+            key.as_slice() == leaf.signature_key
+                && device.principal == principal
+                && device.device_id == device_id
+        }) {
             return Err(uncertified(
-                "leaf signature key is certified for a different device",
+                "leaf signature key was never certified for this device",
             ));
         }
         let root = self
@@ -239,6 +241,33 @@ impl DeviceRootRegistry {
         } else {
             Err(uncertified(INACTIVE))
         }
+    }
+
+    /// Whether this key was certified for the named member under any retained
+    /// root. Historical certificates remain recognized after rotation.
+    #[must_use]
+    pub fn certifies_member_key(&self, member: &crate::wire::MemberKey, key: &[u8]) -> bool {
+        self.devices.iter().any(|((device_key, _), device)| {
+            device_key.as_slice() == key
+                && device.principal == member.principal
+                && device.device_id == member.device_id
+        })
+    }
+
+    /// Whether a key is currently certified for the named member.
+    #[must_use]
+    pub fn member_key_is_active(&self, member: &crate::wire::MemberKey, key: &[u8]) -> bool {
+        if self.revoked.contains(key) {
+            return false;
+        }
+        let Some(root) = self.roots.get(&member.principal) else {
+            return false;
+        };
+        self.devices
+            .get(&(key.to_vec(), root.self_signing_key))
+            .is_some_and(|device| {
+                device.principal == member.principal && device.device_id == member.device_id
+            })
     }
 
     /// Members whose current leaf cannot be certified by the active root.

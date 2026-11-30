@@ -64,6 +64,35 @@ fn registry_json(principal: &str, device: &str, device_seed: u8) -> String {
     canonical(&parse(&raw))
 }
 
+fn joined_tree_registry_json(users: &[(&str, &str, u8)]) -> String {
+    let parsed: Vec<Value> = users
+        .iter()
+        .map(|(principal, device, seed)| parse(&registry_json(principal, device, *seed)))
+        .collect();
+    let combine = |field: &str| {
+        let mut values = Vec::new();
+        for user in &parsed {
+            values.extend(user.get(field).unwrap().as_array().unwrap().iter().cloned());
+        }
+        if field == "masterKeys" {
+            values.sort_by(|left, right| {
+                left.get("principal")
+                    .unwrap()
+                    .as_str()
+                    .cmp(&right.get("principal").unwrap().as_str())
+            });
+        }
+        Value::Array(values)
+    };
+    let raw = format!(
+        r#"{{"masterKeys":{},"roots":{},"certificates":{},"revoked":[]}}"#,
+        canonical(&combine("masterKeys")),
+        canonical(&combine("roots")),
+        canonical(&combine("certificates")),
+    );
+    canonical(&parse(&raw))
+}
+
 /// Start from an empty registry, discarding every group the test has used.
 fn clear(groups: &[String]) {
     for group in groups {
@@ -161,6 +190,7 @@ fn create_add_join_encrypt_decrypt_and_round_trip_the_blob() {
                 &bob_key_package_id,
                 &welcome_b64,
             ),
+            &joined_tree_registry_json(&[(ALICE, "ALICE1", 1), (BOB, "BOB1", 2)]),
             Some(bob_secrets),
         )
         .unwrap(),
@@ -335,6 +365,7 @@ fn reboot_creates_a_replacement_group_the_member_can_join() {
                 &bob_key_package_id,
                 &welcome_b64,
             ),
+            &joined_tree_registry_json(&[(ALICE, "ALICE1", 6), (BOB, "BOB1", 7)]),
             Some(bob_secrets),
         )
         .unwrap(),

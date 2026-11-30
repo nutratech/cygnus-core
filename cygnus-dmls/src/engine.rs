@@ -293,18 +293,24 @@ pub fn create_group(
 /// `commit_id` is the Commit the Welcome is bound to, copied from the verified
 /// [`crate::content::WelcomeContent`].
 ///
+/// Every leaf in the joined tree must have a retained device certificate.
+/// Historical certificates remain acceptable for existing members after root
+/// rotation; the joining leaf itself must be active under the current root.
+///
 /// # Errors
 ///
 /// [`EngineError::Registry`] for a malformed secrets blob,
 /// [`EngineError::UnexpectedMessage`] if `welcome` is not a Welcome, or
 /// [`EngineError::BadArgument`] if it joins a different group or a leaf that is
-/// not this device's signing key.
+/// not this device's signing key, and [`EngineError::Registry`] if any joined
+/// tree member lacks the required device certificate.
 pub fn join_welcome(
     signer: &Signer,
     secrets: &[u8],
     welcome: &[u8],
     group_id: &[u8; 32],
     commit_id: [u8; 32],
+    registry: &DeviceRootRegistry,
 ) -> Result<(HeldBranch, GroupSummary), EngineError> {
     let provider = decode_secrets(secrets)?;
     let message = MlsMessageIn::tls_deserialize_exact(welcome).map_err(mls)?;
@@ -326,6 +332,20 @@ pub fn join_welcome(
         return Err(EngineError::BadArgument("group_id"));
     }
     verify_own_leaf(&group, signer)?;
+    for member in group.members() {
+        let identity = member_of(&member.credential)?;
+        if !registry.certifies_member_key(&identity, &member.signature_key) {
+            return Err(RegistryError::Rejected("uncertified:leaf").into());
+        }
+        // A joined tree may contain leaves certified under an older root. They
+        // remain usable as historical group state; the joining device itself
+        // must still have a certificate under the currently active root.
+        if identity == signer.member_key()
+            && !registry.member_key_is_active(&identity, &member.signature_key)
+        {
+            return Err(RegistryError::Rejected("uncertified:leaf").into());
+        }
+    }
     let summary = summarize(&group, *group_id, commit_id)?;
     let mut branch = HeldBranch::new(provider, group);
     branch.set_meta(
@@ -1141,8 +1161,10 @@ pub enum ApplyOutcome {
 /// registry's copy-then-swap apply.
 ///
 /// This path has no device-root registry, so it refuses a Commit that Adds a
-/// leaf (`uncertified:registry_required`) rather than installing an uncertified
-/// identity. Use [`apply_commit_certified`] to apply Adds.
+/// leaf (`uncertified:registry_required`) or whose Update/UpdatePath claims a
+/// different identity from the authenticated sender. Same-identity updates,
+/// including signature-key rotation, remain allowed. Use
+/// [`apply_commit_certified`] to certify all installed leaves.
 ///
 /// # Errors
 ///
@@ -1302,6 +1324,9 @@ pub fn apply_external_commit(
             .ok_or(RegistryError::Rejected("mismatch:joiner"))?;
         let identity = crate::branch_meta::identity_of_leaf(path)
             .map_err(|_| RegistryError::Rejected("uncertified:leaf"))?;
+        if identity != joiner {
+            return Err(RegistryError::Rejected("uncertified:leaf"));
+        }
         let (_, reduced) = crate::branch_meta::reduced_leaf(&identity, path, &group_id)
             .map_err(|_| RegistryError::Rejected("uncertified:leaf"))?;
         if !registry.is_active(&reduced) {
@@ -1474,6 +1499,13 @@ fn apply_event(
         if registry.is_none() && !adds.is_empty() {
             return Err(RegistryError::Rejected("uncertified:registry_required"));
         }
+        if registry.is_none() {
+            for leaf in updates.iter().chain(update_path.iter()) {
+                if crate::branch_meta::identity_of_leaf(leaf).as_ref() != Ok(&sender) {
+                    return Err(RegistryError::Rejected("uncertified:leaf"));
+                }
+            }
+        }
         if let Some(registry) = registry {
             let installed = adds
                 .iter()
@@ -1644,6 +1676,15 @@ mod tests {
         registry
     }
 
+    fn test_join_registry() -> DeviceRootRegistry {
+        device_registry(&[
+            (ALICE, 1, "ALICE1"),
+            (BOB, 2, "BOB1"),
+            (CAROL, 3, "CAROL1"),
+            (DAVE, 4, "DAVE1"),
+        ])
+    }
+
     const ALICE: &str = "@Cl5rPGgj2s7JHMwFxSEOHfFYM_K0PDpnhXEMYwMgQuo";
     const BOB: &str = "@AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     const ROOM: &str = "!room:example.org";
@@ -1712,12 +1753,37 @@ mod tests {
 
         let commit_bytes = commit.to_bytes().unwrap();
         let commit_id = wire::commit_id(&commit_bytes);
+        let welcome_bytes = welcome.to_bytes().unwrap();
+        let missing_alice = device_registry(&[(BOB, 2, "BOB1")]);
+        let error = join_welcome(
+            &bob,
+            &bob_secrets,
+            &welcome_bytes,
+            &group_id,
+            commit_id,
+            &missing_alice,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "uncertified:leaf");
+
+        // Existing leaves may use historical certificates after root rotation,
+        // but the joining device must still be active under its current root.
+        let mut roots = test_join_registry();
+        roots
+            .install_root(DeviceRoot {
+                principal: ALICE.to_owned(),
+                user_epoch_height: 2,
+                generation: 1,
+                self_signing_key: public(&key(90)),
+            })
+            .unwrap();
         let (mut bob_branch, bob_summary) = join_welcome(
             &bob,
             &bob_secrets,
-            &welcome.to_bytes().unwrap(),
+            &welcome_bytes,
             &group_id,
             commit_id,
+            &roots,
         )
         .unwrap();
         assert_eq!(bob_summary.mls_epoch, 1);
@@ -1759,6 +1825,7 @@ mod tests {
             &welcome.to_bytes().unwrap(),
             &group_id,
             wire::commit_id(&commit.to_bytes().unwrap()),
+            &test_join_registry(),
         )
         .unwrap();
         let (bob_group, bob_provider) = bob_branch.parts_mut();
@@ -1798,6 +1865,7 @@ mod tests {
             &welcome.to_bytes().unwrap(),
             &other,
             wire::commit_id(&commit.to_bytes().unwrap()),
+            &test_join_registry(),
         )
         .unwrap_err();
         assert_eq!(error.code(), "bad_argument");
@@ -1810,6 +1878,7 @@ mod tests {
             &welcome.to_bytes().unwrap(),
             &group_id,
             wire::commit_id(&commit.to_bytes().unwrap()),
+            &test_join_registry(),
         )
         .unwrap_err();
         assert_eq!(error.code(), "bad_argument");
@@ -1833,28 +1902,28 @@ mod tests {
     fn decrypt_in_finds_the_branch_at_the_epoch_and_buffers_the_rest() {
         let (alice, bob, mut a, mut b, tip) = three_member_group();
         let content = encrypt_at(&mut a, &alice, None, b"hi").unwrap();
-        let before = b.export();
+        let before = b.export().unwrap();
         let DecryptOutcome::Ok { message, commit_id } = decrypt_in(&mut b, &content) else {
             panic!("expected ok");
         };
         assert_eq!(message.plaintext, b"hi");
         assert_eq!(message.sender, alice.member_key());
         assert_eq!(commit_id, tip.id.commit_id);
-        assert_ne!(b.export(), before);
+        assert_ne!(b.export().unwrap(), before);
 
         // A replay cannot decrypt; nothing changes.
-        let after = b.export();
+        let after = b.export().unwrap();
         assert_eq!(
             decrypt_in(&mut b, &content),
             DecryptOutcome::Rejected("decrypt_failed")
         );
-        assert_eq!(b.export(), after);
+        assert_eq!(b.export().unwrap(), after);
 
         // A later epoch is not held: buffer it.
         let next = commit(&mut a, &alice, &tip, &CommitOp::SelfUpdate).unwrap();
         let future = encrypt_at(&mut a, &alice, Some(&next.commit_id), b"later").unwrap();
         assert_eq!(decrypt_in(&mut b, &future), DecryptOutcome::MissingState(3));
-        assert_eq!(b.export(), after);
+        assert_eq!(b.export().unwrap(), after);
 
         // Two tips: encrypting needs a named branch.
         commit(&mut a, &alice, &tip, &CommitOp::SelfUpdate).unwrap();
@@ -1906,6 +1975,7 @@ mod tests {
             first.welcome.as_ref().unwrap(),
             &group_id,
             first.commit_id,
+            &test_join_registry(),
         )
         .unwrap();
         assert_eq!(joined.mls_epoch, 1);
@@ -1920,7 +1990,7 @@ mod tests {
             sender: sender.member_key(),
             ancestors: ancestors.iter().map(|e| (*e).to_owned()).collect(),
         };
-        let before = bob_entry.export();
+        let before = bob_entry.export().unwrap();
 
         // Unknown ancestor: deferred, nothing changes.
         assert_eq!(
@@ -1946,7 +2016,7 @@ mod tests {
             .unwrap(),
             ApplyOutcome::Rejected("mismatch:sender")
         );
-        assert_eq!(bob_entry.export(), before);
+        assert_eq!(bob_entry.export().unwrap(), before);
 
         // A group that does not hold the base defers.
         let mut empty = GroupEntry::new(group_id);
@@ -1983,7 +2053,7 @@ mod tests {
         );
 
         // Re-applying is idempotent and does not bump seq.
-        let after = bob_entry.export();
+        let after = bob_entry.export().unwrap();
         assert!(matches!(
             apply_commit_certified(
                 &mut bob_entry,
@@ -1995,7 +2065,7 @@ mod tests {
             .unwrap(),
             ApplyOutcome::Applied(_)
         ));
-        assert_eq!(bob_entry.export(), after);
+        assert_eq!(bob_entry.export().unwrap(), after);
     }
 
     #[test]
@@ -2013,6 +2083,7 @@ mod tests {
             first.welcome.as_ref().unwrap(),
             &group_id,
             first.commit_id,
+            &test_join_registry(),
         )
         .unwrap();
         let mut bob_entry = GroupEntry::new(group_id);
@@ -2041,7 +2112,7 @@ mod tests {
             sender: bob.member_key(),
             ancestors: BTreeSet::from(["$first".to_owned()]),
         };
-        let before = alice_entry.export();
+        let before = alice_entry.export().unwrap();
         assert_eq!(
             apply_commit_certified(
                 &mut alice_entry,
@@ -2053,7 +2124,7 @@ mod tests {
             .unwrap(),
             ApplyOutcome::Rejected("uncertified:leaf")
         );
-        assert_eq!(alice_entry.export(), before);
+        assert_eq!(alice_entry.export().unwrap(), before);
     }
 
     #[test]
@@ -2078,6 +2149,7 @@ mod tests {
             first.welcome.as_ref().unwrap(),
             &group_id,
             first.commit_id,
+            &test_join_registry(),
         )
         .unwrap();
         let mut bob_entry = GroupEntry::new(group_id);
@@ -2126,7 +2198,7 @@ mod tests {
         // Bob holds both epoch-2 branches. The other one cannot decrypt, and
         // because update() is copy-then-swap the failed trial leaves the blob
         // byte-identical rather than advancing the wrong ratchet.
-        let before = bob_entry.export();
+        let before = bob_entry.export().unwrap();
         assert!(bob_entry
             .update(&add_carol.commit_id, |group, provider| {
                 decrypt(group, provider, &group_id, &content)
@@ -2135,7 +2207,7 @@ mod tests {
             })
             .is_err());
         assert_eq!(
-            bob_entry.export(),
+            bob_entry.export().unwrap(),
             before,
             "a failed trial must not persist"
         );
@@ -2169,6 +2241,7 @@ mod tests {
             first.welcome.as_ref().unwrap(),
             &group_id,
             first.commit_id,
+            &test_join_registry(),
         )
         .unwrap();
         let mut b = GroupEntry::new(group_id);
@@ -2350,7 +2423,7 @@ mod tests {
     #[test]
     fn bad_removes_leave_the_entry_byte_identical() {
         let (alice, _bob, mut a, _b, tip) = three_member_group();
-        let before = a.export();
+        let before = a.export().unwrap();
         let stranger = MemberKey {
             principal: CAROL.to_owned(),
             device_id: "NOPE".to_owned(),
@@ -2358,7 +2431,7 @@ mod tests {
         for target in [alice.member_key(), stranger] {
             let error = commit(&mut a, &alice, &tip, &CommitOp::Remove(target)).unwrap_err();
             assert_eq!(error.code(), "bad_argument");
-            assert_eq!(a.export(), before);
+            assert_eq!(a.export().unwrap(), before);
         }
     }
 
@@ -2415,7 +2488,7 @@ mod tests {
         let group_id = a.group_id();
 
         // Without the Add's KeyPackage the merge is refused and nothing changes.
-        let before = a.export();
+        let before = a.export().unwrap();
         let refused = merge(&mut a, &alice, &both, &registry, &[]);
         assert!(
             matches!(refused, Ok(MergeOutcome::Rejected("missing_key_package"))),
@@ -2425,16 +2498,16 @@ mod tests {
         let (carol_kp, _) = package_bytes(&signer(CAROL, "CAROL1", 3));
         let error = merge(&mut a, &alice, &both, &registry, &[carol_kp]).unwrap_err();
         assert_eq!(error.code(), "bad_argument");
-        assert_eq!(a.export(), before);
+        assert_eq!(a.export().unwrap(), before);
         // A valid KeyPackage followed by stray bytes is not that KeyPackage.
         let mut padded = dave_kp.clone();
         padded.push(0);
         assert!(merge(&mut a, &alice, &both, &registry, &[padded.clone()]).is_err());
-        assert_eq!(a.export(), before);
+        assert_eq!(a.export().unwrap(), before);
         // The direct Add path refuses it too, rather than committing a prefix.
         let tip = both[0].clone();
         assert!(commit(&mut a, &alice, &tip, &CommitOp::Add(padded)).is_err());
-        assert_eq!(a.export(), before);
+        assert_eq!(a.export().unwrap(), before);
 
         let outcome = merge(&mut a, &alice, &both, &registry, &[dave_kp]);
         let Ok(MergeOutcome::Merged(out)) = outcome else {
@@ -2446,8 +2519,15 @@ mod tests {
         expected.sort();
         assert_eq!(members, expected);
         let welcome = out.welcome.as_ref().expect("the merge adds Dave");
-        let (_, joined) =
-            join_welcome(&dave, &dave_secrets, welcome, &group_id, out.commit_id).unwrap();
+        let (_, joined) = join_welcome(
+            &dave,
+            &dave_secrets,
+            welcome,
+            &group_id,
+            out.commit_id,
+            &test_join_registry(),
+        )
+        .unwrap();
         assert_eq!(joined.members.len(), 3);
 
         // Bob, who made the Add, receives Alice's removal and then the merge.
@@ -2541,7 +2621,7 @@ mod tests {
     #[test]
     fn merge_defers_or_rejects_without_mutating() {
         let (alice, _bob, mut a, _b, tip) = three_member_group();
-        let before = a.export();
+        let before = a.export().unwrap();
         let unknown = ExtremityRef::new(ExtremityId::new(3, [0xAA; 32]), "$x");
         assert!(matches!(
             merge(
@@ -2571,7 +2651,7 @@ mod tests {
         registry.revoke(&public(&key(1)));
         let outcome = merge(&mut a, &alice, &[tip], &registry, &[]).unwrap();
         assert!(matches!(outcome, MergeOutcome::Rejected(_)), "{outcome:?}");
-        assert_eq!(a.export(), before);
+        assert_eq!(a.export().unwrap(), before);
     }
 
     #[test]
@@ -2624,12 +2704,12 @@ mod tests {
         let mut other =
             device_registry(&[(ALICE, 1, "ALICE1"), (BOB, 2, "BOB1"), (CAROL, 3, "CAROL1")]);
         other.revoke(&public(&key(2)));
-        let before = b.export();
+        let before = b.export().unwrap();
         assert_eq!(
             apply_merge(&mut b, wire::MERGE_EVENT, &out.content, &merge_ctx, &other).unwrap(),
             ApplyOutcome::Rejected("mismatch:plan")
         );
-        assert_eq!(b.export(), before);
+        assert_eq!(b.export().unwrap(), before);
         // The plain commit entry point refuses a merge event outright.
         assert!(apply_commit(&mut b, wire::MERGE_EVENT, &out.content, &merge_ctx).is_err());
 
@@ -2692,6 +2772,7 @@ mod tests {
                 welcome,
                 &out.new_group_id,
                 out.commit.commit_id,
+                &test_join_registry(),
             )
             .unwrap();
             assert_eq!(summary.mls_epoch, 1);
@@ -2783,8 +2864,20 @@ mod tests {
         let registry = device_registry(&[(&dave_key.principal, 4, "DAVE1"), (BOB, 22, "BOB1")]);
         let (_, out) = external_commit(&dave, &group_id, &target, &info).unwrap();
 
-        let before = b.export();
+        let before = b.export().unwrap();
         let other = alice.member_key();
+        let uncertified_registry = device_registry(&[(BOB, 22, "BOB1")]);
+        assert!(matches!(
+            apply_external_commit(
+                &mut b,
+                &out.content,
+                &ctx(&dave_key, &["$s"]),
+                &uncertified_registry
+            )
+            .unwrap(),
+            ApplyOutcome::Rejected("uncertified:leaf")
+        ));
+        assert_eq!(b.export().unwrap(), before);
         assert!(matches!(
             apply_external_commit(&mut b, &out.content, &ctx(&other, &["$s"]), &registry).unwrap(),
             ApplyOutcome::Rejected("mismatch")
@@ -2799,7 +2892,7 @@ mod tests {
             .unwrap(),
             ApplyOutcome::Deferred("unheld_ancestor")
         ));
-        assert_eq!(b.export(), before);
+        assert_eq!(b.export().unwrap(), before);
 
         // A GroupInfo for the same epoch but a different tree, signed by a
         // different member, is not the join's resulting state.
@@ -2816,7 +2909,7 @@ mod tests {
                 .unwrap(),
             ApplyOutcome::Rejected("mismatch:group_info")
         ));
-        assert_eq!(b.export(), before);
+        assert_eq!(b.export().unwrap(), before);
 
         let applied =
             apply_external_commit(&mut b, &out.content, &ctx(&dave_key, &["$s"]), &registry);
@@ -2877,12 +2970,12 @@ mod tests {
         }
         .to_value()
         .unwrap();
-        let before = a.export();
+        let before = a.export().unwrap();
         assert!(matches!(
             apply_external_commit(&mut a, &forged, &ctx(&bob_key, &["$s"]), &registry).unwrap(),
             ApplyOutcome::Rejected("joiner_has_leaf")
         ));
-        assert_eq!(a.export(), before);
+        assert_eq!(a.export().unwrap(), before);
     }
 
     #[test]

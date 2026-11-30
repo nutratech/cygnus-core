@@ -382,6 +382,11 @@ pub fn authorize_pdu(
             computed,
         });
     }
+    if event.get("event_id").and_then(Value::as_str) != Some(event_id) {
+        return Err(RezzyError::Parse(
+            "event_id must be present and match the supplied event ID".to_owned(),
+        ));
+    }
     validate_auth_event_citations(event, state, events)?;
     match event.get("type").and_then(Value::as_str) {
         Some("m.room.user_epoch" | "m.room.server_epoch") => {

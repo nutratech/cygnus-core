@@ -216,14 +216,16 @@ pub fn dmls_external_commit(
 ///
 /// `ctxJson` is `{"senderMember":"<principal:device>","ancestors":[event_id...]}`
 /// (`roomId` may be present and is ignored). `registryJson` is required for
-/// `m.dmls.merge` and ignored otherwise.
+/// `m.dmls.merge`, `m.dmls.external_commit`, and any `m.dmls.commit` that adds
+/// members. A missing registry on such a Commit returns a rejected status with
+/// `uncertified:registry_required`; it does not throw.
 ///
 /// Returns `{status:"applied", groupId, commitId, epoch, members,
 /// extremityCount}`, `{status:"deferred", reason, extremityCount}`, or
 /// `{status:"rejected", reason}`.
 ///
 /// # Errors
-/// Throws for a malformed argument, an unknown group, or a missing registry.
+/// Throws for malformed arguments or an unknown group.
 #[wasm_bindgen(js_name = dmlsApplyCommit)]
 pub fn dmls_apply_commit(
     group_id_json: &str,
@@ -266,10 +268,13 @@ pub fn dmls_check_reboot(
 
 /// Join a group from a received `m.dmls.welcome`.
 ///
-/// `welcomeContentJson` is the verified event content and `secretsB64` is the
-/// stored secret for its `key_package_id`. A missing secret is
-/// `{status:"wrong_key_package"}`. The group id comes from the content, so a
-/// reboot replacement group joins the same way as a room-derived one.
+/// `welcomeContentJson` is the verified event content, `registryJson` contains
+/// the device roots and certificates for its joined tree, and `secretsB64` is
+/// the stored secret for its `key_package_id`. Historical certificates are
+/// accepted for existing tree members, while the joining leaf must be active.
+/// A missing secret is `{status:"wrong_key_package"}`. The group id comes
+/// from the content, so a reboot replacement group joins the same way as a
+/// room-derived one.
 ///
 /// Returns `{status:"applied", groupId, commitId, epoch, members}` or
 /// `{status, reason}`.
@@ -281,6 +286,7 @@ pub fn dmls_join_welcome(
     identity_json: &str,
     device_seed_b64: &str,
     welcome_content_json: &str,
+    registry_json: &str,
     secrets_b64: Option<String>,
 ) -> Result<String, JsError> {
     let secrets_b64 = secrets_b64.map(String::into_boxed_str);
@@ -289,6 +295,7 @@ pub fn dmls_join_welcome(
         identity_json,
         device_seed_b64,
         welcome_content_json,
+        registry_json,
         secrets_b64.as_deref(),
     )
     .map_err(|error| js(&error))

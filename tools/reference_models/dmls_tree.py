@@ -100,6 +100,8 @@ def leaf_tbs(leaf: LeafNode, leaf_index: Optional[int] = None) -> bytes:
         if leaf_index is None:
             raise InvalidTree("update/commit leaves are signed with a leaf_index")
         parts += [leaf.group_id, leaf_index.to_bytes(4, "big")]
+        if leaf.source == "commit":
+            parts.append(leaf.parent_hash)
     return _digest(b"DMLS-model-leaf-tbs-v1", *parts)
 
 
@@ -363,15 +365,13 @@ class RatchetTree:
                 self._tree_hash(self._children[node_index][0], excluded_leaves),
                 self._tree_hash(self._children[node_index][1], excluded_leaves),
             )
-        excluded = set(excluded_leaves)
-        excluded.update(node.unmerged_leaves)
         left, right = self._children[node_index]
         return _digest(
             b"DMLS-model-parent-v1",
             node.encryption_key,
             node.parent_hash,
-            self._tree_hash(left, excluded),
-            self._tree_hash(right, excluded),
+            self._tree_hash(left, excluded_leaves),
+            self._tree_hash(right, excluded_leaves),
         )
 
     def tree_hash(self) -> bytes:

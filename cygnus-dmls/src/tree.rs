@@ -204,6 +204,7 @@ pub fn leaf_tbs(leaf: &LeafNode, leaf_index: Option<usize>) -> Result<Vec<u8>, I
         &generation,
     ];
     let index_bytes;
+    let parent_hash;
     if leaf.source != LeafSource::KeyPackage {
         let index = leaf_index
             .ok_or_else(|| invalid("update/commit leaves are signed with a leaf_index"))?;
@@ -212,6 +213,10 @@ pub fn leaf_tbs(leaf: &LeafNode, leaf_index: Option<usize>) -> Result<Vec<u8>, I
             .to_be_bytes();
         parts.push(&leaf.group_id);
         parts.push(&index_bytes);
+        if leaf.source == LeafSource::Commit {
+            parent_hash = &leaf.parent_hash;
+            parts.push(parent_hash);
+        }
     }
     Ok(digest(b"DMLS-model-leaf-tbs-v1", &parts))
 }
@@ -256,9 +261,19 @@ impl RatchetTree {
         if leaf_count == 0 {
             return Err(invalid("a ratchet tree must have at least one leaf"));
         }
+        let width = leaf_count
+            .checked_mul(2)
+            .and_then(|value| value.checked_sub(1))
+            .ok_or_else(|| invalid("ratchet tree node count overflows usize"))?;
+        if nodes
+            .as_ref()
+            .is_some_and(|supplied| supplied.len() != width)
+        {
+            return Err(invalid("node array length must be 2 * leaf_count - 1"));
+        }
         let mut tree = Self {
             leaf_count,
-            nodes: vec![None; 2 * leaf_count - 1],
+            nodes: vec![None; width],
             children: HashMap::new(),
             parent_of: HashMap::new(),
         };
@@ -517,8 +532,12 @@ impl RatchetTree {
             Some(TreeNode::Parent(parent)) => {
                 let mut out = vec![node_index];
                 for &leaf_index in &parent.unmerged_leaves {
+                    let leaf_node = self.leaf_node_index(leaf_index)?;
+                    if !self.is_descendant(leaf_node, node_index) {
+                        return Err(invalid("unmerged leaf is outside parent subtree"));
+                    }
                     if !excluded_leaves.contains(&leaf_index) && self.leaf(leaf_index)?.is_some() {
-                        out.push(self.leaf_node_index(leaf_index)?);
+                        out.push(leaf_node);
                     }
                 }
                 Ok(out)
@@ -649,19 +668,15 @@ impl RatchetTree {
 
         let (left, right) = self.children(node_index)?;
         match self.nodes.get(node_index) {
-            Some(Some(TreeNode::Parent(node))) => {
-                let mut excluded = excluded_leaves.clone();
-                excluded.extend(node.unmerged_leaves.iter().copied());
-                Ok(digest(
-                    b"DMLS-model-parent-v1",
-                    &[
-                        &node.encryption_key,
-                        &node.parent_hash,
-                        &self.tree_hash_node(left, &excluded)?,
-                        &self.tree_hash_node(right, &excluded)?,
-                    ],
-                ))
-            }
+            Some(Some(TreeNode::Parent(node))) => Ok(digest(
+                b"DMLS-model-parent-v1",
+                &[
+                    &node.encryption_key,
+                    &node.parent_hash,
+                    &self.tree_hash_node(left, excluded_leaves)?,
+                    &self.tree_hash_node(right, excluded_leaves)?,
+                ],
+            )),
             _ => Ok(digest(
                 b"DMLS-model-blank-parent-v1",
                 &[
@@ -670,6 +685,16 @@ impl RatchetTree {
                 ],
             )),
         }
+    }
+
+    fn is_descendant(&self, mut node: usize, ancestor: usize) -> bool {
+        while let Some(parent) = self.parent_of.get(&node).copied() {
+            if parent == ancestor {
+                return true;
+            }
+            node = parent;
+        }
+        node == ancestor
     }
 
     /// Return a deterministic model hash of this tree (not MLS `TreeHash`).
@@ -1021,6 +1046,14 @@ mod tests {
         .unwrap();
         assert_eq!(tree.resolution(1, &HashSet::new()).unwrap(), vec![1, 2]);
         assert_eq!(tree.resolution(1, &HashSet::from([1])).unwrap(), vec![1]);
+        let mut invalid_unmerged = filled_tree(4);
+        invalid_unmerged
+            .set_parent(
+                1,
+                Some(ParentNode::new(b"p1".to_vec()).with_unmerged_leaves([3])),
+            )
+            .unwrap();
+        assert!(invalid_unmerged.resolution(1, &HashSet::new()).is_err());
 
         let mut sparse = filled_tree(9);
         for node_index in (1..sparse.nodes().len()).step_by(2) {
@@ -1146,7 +1179,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             hex::encode(tree.tree_hash().unwrap()),
-            "ca447eed1df77e716a71218aaa7fad75f626981b4d5d043a22376bf8cf26d210"
+            "7e8737f518ff1c56686cf1b699bbf1dab1d71394cdbe626ef2e0286e031423ca"
         );
 
         let key_package = LeafNode::new(b"alice".to_vec(), b"key".to_vec());
@@ -1161,6 +1194,15 @@ mod tests {
         assert_eq!(
             hex::encode(leaf_tbs(&update, Some(0)).unwrap()),
             "638fd9ffeb659afbeb467f6dc66aa28af259e19bd970070c59bb8cd5ae2cd59a"
+        );
+        let commit = update.with_source(LeafSource::Commit);
+        let changed_parent_hash = LeafNode {
+            parent_hash: b"parent-hash".to_vec(),
+            ..commit.clone()
+        };
+        assert_ne!(
+            leaf_tbs(&commit, Some(0)).unwrap(),
+            leaf_tbs(&changed_parent_hash, Some(0)).unwrap()
         );
     }
 

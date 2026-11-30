@@ -329,7 +329,7 @@ pub fn create_group(
     entry
         .insert_root(summary.commit_id, branch)
         .map_err(|e| from_engine(&e.into()))?;
-    let state = entry.export();
+    let state = entry.export().map_err(|error| from_engine(&error.into()))?;
     registry.insert(entry);
     let mut fields = summary_fields(&summary);
     fields.push(("stateB64", b64(&state)));
@@ -724,6 +724,7 @@ pub fn join_welcome(
     identity_json: &str,
     seed_b64: &str,
     welcome_content_json: &str,
+    registry_json: &str,
     secrets_b64: Option<&str>,
 ) -> ApiResult {
     let signer = signer(identity_from_json(identity_json)?, seed_b64)?;
@@ -745,12 +746,14 @@ pub fn join_welcome(
         return status("wrong_key_package", vec![]);
     };
     let secrets = decode_bytes(secrets, "secrets")?;
+    let roots = registry_from(registry_json)?;
     match engine::join_welcome(
         &signer,
         &secrets,
         &content.welcome,
         &group_id,
         content.commit_id,
+        &roots,
     ) {
         Ok((branch, summary)) => {
             install_root(registry, group_id, summary.commit_id, branch)?;
@@ -1034,6 +1037,42 @@ mod tests {
         to_canonical_string(&Value::parse_strict(&text).unwrap()).unwrap()
     }
 
+    fn joined_tree_registry() -> String {
+        let alice = Value::parse_strict(&certified_registry(1, "A1", 1)).unwrap();
+        let bob = Value::parse_strict(&certified_registry(2, "B1", 2)).unwrap();
+        let combine = |field: &str| {
+            let mut values = alice.get(field).unwrap().as_array().unwrap().clone();
+            values.extend(bob.get(field).unwrap().as_array().unwrap().iter().cloned());
+            if field == "masterKeys" {
+                values.sort_by(|left, right| {
+                    left.get("principal")
+                        .unwrap()
+                        .as_str()
+                        .cmp(&right.get("principal").unwrap().as_str())
+                });
+            }
+            Value::Array(values)
+        };
+        let mut registry = Value::Object(Object::default());
+        registry
+            .as_object_mut()
+            .unwrap()
+            .insert("masterKeys".to_owned(), combine("masterKeys"));
+        registry
+            .as_object_mut()
+            .unwrap()
+            .insert("roots".to_owned(), combine("roots"));
+        registry
+            .as_object_mut()
+            .unwrap()
+            .insert("certificates".to_owned(), combine("certificates"));
+        registry
+            .as_object_mut()
+            .unwrap()
+            .insert("revoked".to_owned(), Value::Array(Vec::new()));
+        to_canonical_string(&registry).unwrap()
+    }
+
     fn json(text: &str) -> Value {
         Value::parse_strict(text).unwrap()
     }
@@ -1091,6 +1130,7 @@ mod tests {
                 &identity(2, "B1"),
                 &seed(2),
                 &welcome,
+                &joined_tree_registry(),
                 Some(&s(&kp, "secretsB64")),
             )
             .unwrap(),
@@ -1210,8 +1250,12 @@ mod tests {
             &s(&out, "welcome"),
         )
         .unwrap();
+        let roots = joined_tree_registry();
         let join = |bob: &mut Registry, secrets: Option<&str>| {
-            json(&join_welcome(bob, &identity(2, "B1"), &seed(2), &welcome, secrets).unwrap())
+            json(
+                &join_welcome(bob, &identity(2, "B1"), &seed(2), &welcome, &roots, secrets)
+                    .unwrap(),
+            )
         };
         assert_eq!(s(&join(&mut bob, None), "status"), "wrong_key_package");
         assert_eq!(
@@ -1225,7 +1269,7 @@ mod tests {
         );
         assert!(has_group(&bob, &group).unwrap());
         // A malformed Welcome content is rejected, not thrown.
-        let bad = join_welcome(&mut bob, &identity(2, "B1"), &seed(2), "{}", None).unwrap();
+        let bad = join_welcome(&mut bob, &identity(2, "B1"), &seed(2), "{}", &roots, None).unwrap();
         assert_eq!(s(&json(&bad), "status"), "rejected");
     }
 

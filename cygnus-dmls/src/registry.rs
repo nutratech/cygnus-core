@@ -472,8 +472,12 @@ impl GroupEntry {
     }
 
     /// Serialize to the versioned blob (not yet base64).
-    #[must_use]
-    pub fn export(&self) -> Vec<u8> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RegistryError::BadState`] if the serialized entry exceeds
+    /// the import size limit.
+    pub fn export(&self) -> Result<Vec<u8>, RegistryError> {
         let mut out = Vec::new();
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&BLOB_VERSION.to_be_bytes());
@@ -496,9 +500,12 @@ impl GroupEntry {
                 put_bytes(&mut out, &v);
             }
         }
+        if out.len().saturating_add(32) > MAX_BLOB_BYTES {
+            return Err(RegistryError::BadState("export exceeds maximum blob size"));
+        }
         let digest = blake3::hash(&out);
         out.extend_from_slice(digest.as_bytes());
-        out
+        Ok(out)
     }
 
     /// Parse a blob into a new entry. Nothing is installed anywhere; the
@@ -536,6 +543,10 @@ impl GroupEntry {
         for _ in 0..count {
             let commit_id: [u8; 32] = r.array()?;
             let meta = r.bytes()?.to_vec();
+            if !meta.is_empty() {
+                crate::branch_meta::BranchMeta::decode(&meta)
+                    .map_err(|_| RegistryError::BadState("invalid branch metadata"))?;
+            }
             match r.array::<1>()?[0] {
                 0 => {}
                 1 => {
@@ -751,11 +762,10 @@ impl Registry {
     ///
     /// [`RegistryError::UnknownGroup`].
     pub fn export(&self, group_id: &[u8; 32]) -> Result<Vec<u8>, RegistryError> {
-        Ok(self
-            .groups
+        self.groups
             .get(group_id)
             .ok_or(RegistryError::UnknownGroup)?
-            .export())
+            .export()
     }
 
     /// Import a blob, replacing a loaded entry atomically. An incoming `seq`
@@ -770,7 +780,7 @@ impl Registry {
         if let Some(loaded) = self.groups.get(&entry.group_id) {
             // An equal seq is idempotent only if the content is identical; a
             // different blob at the same seq is two writers diverging.
-            if entry.seq < loaded.seq || (entry.seq == loaded.seq && loaded.export() != blob) {
+            if entry.seq < loaded.seq || (entry.seq == loaded.seq && loaded.export()? != blob) {
                 return Err(RegistryError::StaleState {
                     loaded: loaded.seq,
                     incoming: entry.seq,
@@ -794,6 +804,7 @@ mod tests {
         *,
     };
     use openmls_basic_credential::SignatureKeyPair;
+    use rezzy_json::Value;
 
     use super::*;
     use crate::CIPHERSUITE;
@@ -865,6 +876,29 @@ mod tests {
         hay.windows(needle.len()).any(|w| w == needle)
     }
 
+    fn json_contains_seed(value: &Value, seed: &[u8]) -> bool {
+        match value {
+            Value::Array(items) => {
+                (items.len() == seed.len()
+                    && items
+                        .iter()
+                        .zip(seed)
+                        .all(|(item, byte)| item.as_u64() == Some(u64::from(*byte))))
+                    || items.iter().any(|item| json_contains_seed(item, seed))
+            }
+            Value::Object(object) => object.values().any(|item| json_contains_seed(item, seed)),
+            _ => false,
+        }
+    }
+
+    fn leaks_seed(bytes: &[u8], seed: &[u8]) -> bool {
+        contains(bytes, seed)
+            || std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|text| Value::parse(text).ok())
+                .is_some_and(|value| json_contains_seed(&value, seed))
+    }
+
     #[test]
     fn insert_root_refuses_a_branch_for_another_group() {
         let (branch, _) = new_group(0x11);
@@ -882,10 +916,10 @@ mod tests {
         let (branch, _) = new_group(0x5A);
         let mut entry = GroupEntry::new(GID);
         entry.insert_root([1; 32], branch).unwrap();
-        let blob = entry.export();
-        assert!(!contains(&blob, &[0x5A; 32]), "device seed leaked");
+        let blob = entry.export().unwrap();
+        assert!(!leaks_seed(&blob, &[0x5A; 32]), "device seed leaked");
         let again = GroupEntry::import(&blob).unwrap();
-        assert_eq!(again.export(), blob);
+        assert_eq!(again.export().unwrap(), blob);
         assert_eq!(again.seq(), 1);
     }
 
@@ -894,7 +928,7 @@ mod tests {
         let (branch, _) = new_group(3);
         let mut entry = GroupEntry::new(GID);
         entry.insert_root([1; 32], branch).unwrap();
-        let blob = entry.export();
+        let blob = entry.export().unwrap();
         for cut in [0, 10, blob.len() - 1] {
             let err = GroupEntry::import(&blob[..cut]).unwrap_err();
             assert_eq!(err.code(), "bad_state");
@@ -993,7 +1027,7 @@ mod tests {
         let (branch, _) = new_group(4);
         let mut entry = GroupEntry::new(GID);
         entry.insert_root([1; 32], branch).unwrap();
-        let before = entry.export();
+        let before = entry.export().unwrap();
 
         let err = entry
             .apply(&[1; 32], [9; 32], &BTreeSet::from([[1; 32]]), |g, p| {
@@ -1005,7 +1039,7 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(err.code(), "bad_state");
-        assert_eq!(entry.export(), before);
+        assert_eq!(entry.export().unwrap(), before);
 
         // Structural failures also leave it untouched.
         assert_eq!(
@@ -1031,7 +1065,7 @@ mod tests {
                 .unwrap_err(),
             RegistryError::BaseNotResolved
         );
-        assert_eq!(entry.export(), before);
+        assert_eq!(entry.export().unwrap(), before);
     }
 
     fn full_entry() -> GroupEntry {
@@ -1063,7 +1097,7 @@ mod tests {
 
         // A sibling on the now-retired base would be a ninth tip: refused,
         // and nothing changes.
-        let before = entry.export();
+        let before = entry.export().unwrap();
         assert_eq!(
             entry
                 .apply(&[0; 32], [0xEF; 32], &BTreeSet::from([[0; 32]]), |_, _| Ok(
@@ -1079,7 +1113,7 @@ mod tests {
                 .code(),
             "extremity_cap"
         );
-        assert_eq!(entry.export(), before);
+        assert_eq!(entry.export().unwrap(), before);
 
         // A merge that resolves six tips and adds one is accepted at the cap.
         let mut six: BTreeSet<[u8; 32]> = (2..7).map(|i| [i; 32]).collect();
@@ -1096,12 +1130,16 @@ mod tests {
         let mut entry = GroupEntry::new(GID);
         entry.insert_root([1; 32], branch).unwrap();
         assert_eq!(entry.seq(), 1);
-        assert_eq!(entry.export(), entry.export(), "export does not bump seq");
+        assert_eq!(
+            entry.export().unwrap(),
+            entry.export().unwrap(),
+            "export does not bump seq"
+        );
         entry.update(&[1; 32], |_, _| Ok(())).unwrap();
         assert_eq!(entry.seq(), 2);
-        let newer = entry.export();
+        let newer = entry.export().unwrap();
         entry.update(&[1; 32], |_, _| Ok(())).unwrap();
-        let newest = entry.export();
+        let newest = entry.export().unwrap();
 
         let mut registry = Registry::new();
         registry.insert(entry);
@@ -1160,7 +1198,7 @@ mod tests {
         assert_eq!(entry.extremities(), vec![[1; 32], [2; 32]]);
         assert_eq!(entry.state_count(), 3);
         // Export/import preserves the retained parent; then the siblings merge.
-        let mut reloaded = GroupEntry::import(&entry.export()).unwrap();
+        let mut reloaded = GroupEntry::import(&entry.export().unwrap()).unwrap();
         assert!(reloaded.branch(&[0; 32]).is_some());
         assert_eq!(reloaded.extremities(), vec![[1; 32], [2; 32]]);
         let both = BTreeSet::from([[1; 32], [2; 32]]);
@@ -1187,8 +1225,8 @@ mod tests {
                 .unwrap_err(),
             RegistryError::MissingBase
         );
-        let blob = entry.export();
-        assert_eq!(GroupEntry::import(&blob).unwrap().export(), blob);
+        let blob = entry.export().unwrap();
+        assert_eq!(GroupEntry::import(&blob).unwrap().export().unwrap(), blob);
     }
 
     #[test]
@@ -1220,7 +1258,7 @@ mod tests {
         );
 
         // Same seq, different content: a conflict, not an idempotent replace.
-        let blob = entry.export();
+        let blob = entry.export().unwrap();
         let mut registry = Registry::new();
         registry.import(&blob).unwrap();
         assert!(
@@ -1235,9 +1273,9 @@ mod tests {
         forged
             .apply(&[1; 32], [6; 32], &BTreeSet::from([[1; 32]]), |_, _| Ok(()))
             .unwrap();
-        registry.import(&diverged.export()).unwrap();
+        registry.import(&diverged.export().unwrap()).unwrap();
         assert!(matches!(
-            registry.import(&forged.export()),
+            registry.import(&forged.export().unwrap()),
             Err(RegistryError::StaleState { .. })
         ));
 

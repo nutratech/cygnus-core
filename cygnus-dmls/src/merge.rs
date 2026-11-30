@@ -449,8 +449,13 @@ pub fn plan_merge(
     let mut required_self_updates: BTreeSet<MemberId> = BTreeSet::new();
     let mut add_ops: BTreeMap<MemberId, LeafNode> = BTreeMap::new();
     let mut remove_ops: BTreeSet<MemberId> = BTreeSet::new();
+    // Newer leaves seen on non-base branches. They are never installed by the
+    // merge, but distinct candidates for one slot at the same generation are a
+    // conflict even though the base leaf is retained.
+    let mut candidate_leaves: BTreeMap<(MemberId, Option<usize>), LeafRecord> = BTreeMap::new();
     let mut orphaned: BTreeSet<MemberId> = BTreeSet::new();
     let mut evicted_members: BTreeSet<MemberId> = BTreeSet::new();
+    let mut verified_candidates: BTreeMap<MemberId, LeafNode> = BTreeMap::new();
 
     // Compare every removal with every surviving copy, including removals on
     // the selected base branch. This makes remove/update conflicts symmetric.
@@ -605,6 +610,17 @@ pub fn plan_merge(
                     "other-branch update candidate identity mismatch",
                 ));
             }
+            if let Some(previous) = verified_candidates.get(member_id) {
+                if previous.generation == record.leaf.generation && previous != &record.leaf {
+                    return Err(SAME_GEN_CONFLICT);
+                }
+            }
+            if verified_candidates
+                .get(member_id)
+                .is_none_or(|previous| previous.generation < record.leaf.generation)
+            {
+                verified_candidates.insert(member_id.clone(), record.leaf.clone());
+            }
             let current = &merged
                 .get(member_id)
                 .ok_or(MergeError::Invalid("merged membership lost a base member"))?
@@ -616,6 +632,19 @@ pub fn plan_merge(
                 continue;
             }
             if record.leaf.generation > current.generation {
+                let slot = (member_id.clone(), record.leaf_index);
+                if let Some(previous) = candidate_leaves.get(&slot) {
+                    if previous.leaf.generation == record.leaf.generation
+                        && previous.leaf != record.leaf
+                    {
+                        return Err(SAME_GEN_CONFLICT);
+                    }
+                    if previous.leaf.generation < record.leaf.generation {
+                        candidate_leaves.insert(slot, (*record).clone());
+                    }
+                } else {
+                    candidate_leaves.insert(slot, (*record).clone());
+                }
                 // The other branch's leaf is evidence that the member needs to
                 // refresh, not a LeafNode this committer may install.
                 required_self_updates.insert(member_id.clone());
@@ -747,6 +776,11 @@ impl DmlsMergeState {
         let consumed: BTreeSet<ExtremityId> = resolves.into_iter().collect();
         branch.resolves.clone_from(&consumed);
         let extremity = branch.extremity;
+        // Re-observing a known merge after a descendant consumed it must not
+        // resurrect that merge as a live tip.
+        if self.held.contains_key(&extremity) && !self.extremities.contains(&extremity) {
+            return;
+        }
         self.held.insert(extremity, branch);
         self.extremities =
             apply_resolved_set(self.extremities.iter().copied(), extremity, &consumed);
@@ -891,6 +925,26 @@ mod tests {
             validate_update_candidate(&alice_old, &bob_new, GROUP, &principal_of, true, None, None),
             Err(MergeError::IdentityMismatch(_))
         ));
+    }
+
+    #[test]
+    fn repeated_superseded_merge_does_not_restore_a_consumed_tip() {
+        let a = branch(
+            1,
+            1,
+            [(
+                id(&leaf("alice:D1", "a", 0)),
+                LeafRecord::new(leaf("alice:D1", "a", 0)),
+            )],
+        );
+        let m1 = branch(2, 2, []).with_resolves([a.extremity]);
+        let m2 = branch(3, 3, []).with_resolves([m1.extremity]);
+        let mut state = DmlsMergeState::new();
+        state.observe_branch(a.clone());
+        state.observe_merge(m1.clone(), [a.extremity]);
+        state.observe_merge(m2.clone(), [m1.extremity]);
+        state.observe_merge(m1, [a.extremity]);
+        assert_eq!(state.extremities, BTreeSet::from([m2.extremity]));
     }
 
     #[test]
