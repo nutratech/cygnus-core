@@ -186,8 +186,12 @@ pub fn verify_device_root(
         previous_root,
     )?;
     let signature = decode_signature(signature)?;
-    verify(master_key, &[DEVICE_ROOT_TAG, &statement].concat(), &signature)
-        .map_err(|_| Error::DeviceRoot("master signature does not verify"))
+    verify(
+        master_key,
+        &[DEVICE_ROOT_TAG, &statement].concat(),
+        &signature,
+    )
+    .map_err(|_| Error::DeviceRoot("master signature does not verify"))
 }
 
 /// Build the canonical signed statement for a device root.
@@ -421,25 +425,40 @@ mod tests {
             root: [0x44; 32],
         }
         .to_id();
-        let self_signing = B64.encode(<[u8; 32]>::from(SigningKey::from([0x52; 32]).verification_key()));
-        (principal, <[u8; 32]>::from(master.verification_key()), self_signing)
+        let self_signing = B64.encode(<[u8; 32]>::from(
+            SigningKey::from([0x52; 32]).verification_key(),
+        ));
+        (
+            principal,
+            <[u8; 32]>::from(master.verification_key()),
+            self_signing,
+        )
     }
 
     #[test]
     fn signs_and_verifies_device_root_tuples() {
         let (principal, master_key, self_signing) = device_root_fixture();
         let master = SigningKey::from([0x51; 32]);
-        for (height, generation, previous) in [
-            (0u64, 1u64, None),
-            (0, 2, Some("$previous")),
-            (7, 1, None),
-        ] {
+        for (height, generation, previous) in
+            [(0u64, 1u64, None), (0, 2, Some("$previous")), (7, 1, None)]
+        {
             let signature = sign_device_root(
-                &principal, height, generation, &self_signing, previous, &master,
+                &principal,
+                height,
+                generation,
+                &self_signing,
+                previous,
+                &master,
             )
             .unwrap();
             verify_device_root(
-                &principal, height, generation, &self_signing, previous, &master_key, &signature,
+                &principal,
+                height,
+                generation,
+                &self_signing,
+                previous,
+                &master_key,
+                &signature,
             )
             .unwrap();
         }
@@ -449,10 +468,7 @@ mod tests {
     fn rejects_a_device_root_signed_for_another_principal_or_tuple() {
         let (principal, master_key, self_signing) = device_root_fixture();
         let master = SigningKey::from([0x51; 32]);
-        let signature = sign_device_root(
-            &principal, 0, 1, &self_signing, None, &master,
-        )
-        .unwrap();
+        let signature = sign_device_root(&principal, 0, 1, &self_signing, None, &master).unwrap();
         let other = Principal {
             kind: crate::link::Kind::User,
             root: [0x45; 32],
@@ -463,11 +479,27 @@ mod tests {
             Err(Error::DeviceRoot("master signature does not verify"))
         );
         assert_eq!(
-            verify_device_root(&principal, 1, 1, &self_signing, None, &master_key, &signature),
+            verify_device_root(
+                &principal,
+                1,
+                1,
+                &self_signing,
+                None,
+                &master_key,
+                &signature
+            ),
             Err(Error::DeviceRoot("master signature does not verify"))
         );
         assert_eq!(
-            verify_device_root(&principal, 0, 2, &self_signing, None, &master_key, &signature),
+            verify_device_root(
+                &principal,
+                0,
+                2,
+                &self_signing,
+                None,
+                &master_key,
+                &signature
+            ),
             Err(Error::DeviceRoot("master signature does not verify"))
         );
     }
