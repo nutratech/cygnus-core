@@ -2,6 +2,7 @@
 
 #![cfg(feature = "state-res")]
 
+use cygnus_core::seal::{GraphEvent, SealGraph};
 use cygnus_core::{
     auth::{AuthContext, MemberState},
     binding::validate_server_acl_content,
@@ -84,6 +85,53 @@ fn room_state() -> RoomAuthState {
     let member_id = member_id();
     RoomAuthState::from_state_events([(create_id, create_event()), (member_id, member_event())])
         .unwrap()
+}
+
+#[test]
+fn cutover_filter_excludes_historical_state_candidates_before_selection() {
+    let historical = with_event_id(json!({
+        "type": "m.room.topic",
+        "state_key": "",
+        "sender": "@server",
+        "room_id": "!room",
+        "depth": 2,
+        "origin_server_ts": 3,
+        "prev_events": ["$before-seal"],
+        "auth_events": [],
+        "content": {"topic": "historical"}
+    }));
+    let current = with_event_id(json!({
+        "type": "m.room.topic",
+        "state_key": "",
+        "sender": "@server",
+        "room_id": "!room",
+        "depth": 4,
+        "origin_server_ts": 5,
+        "prev_events": ["$seal"],
+        "auth_events": [],
+        "content": {"topic": "current"}
+    }));
+    let historical_id = historical["event_id"].as_str().unwrap().to_owned();
+    let current_id = current["event_id"].as_str().unwrap().to_owned();
+
+    let mut graph = SealGraph::new();
+    for event in [
+        GraphEvent::plain("$before-seal", &[], "@server", 0),
+        GraphEvent::sealed("$seal", &[], "@server", 1, 1),
+        GraphEvent::plain(&historical_id, &["$before-seal"], "@server", 0),
+        GraphEvent::plain(&current_id, &["$seal"], "@server", 1),
+    ] {
+        graph.insert(event).unwrap();
+    }
+
+    let candidates = [
+        (historical_id.clone(), historical),
+        (current_id.clone(), current),
+    ];
+    let state =
+        RoomAuthState::from_state_events_after_seal(candidates, &graph, Some("$seal")).unwrap();
+    let topic = state.get("m.room.topic", "").unwrap();
+    assert_eq!(topic.event_id, current_id);
 }
 
 fn event_map() -> EventMap {

@@ -15,7 +15,12 @@
 //! knows the v12 redaction keys; Cygnus content hashing and signatures must go
 //! through [`crate::envelope`] via a Cygnus `EventVerifier`.
 
-use crate::{auth, bundle::VerifiedEpoch, seal::ServerSeal, Error};
+use crate::{
+    auth,
+    bundle::VerifiedEpoch,
+    seal::{SealGraph, ServerSeal},
+    Error,
+};
 use rezzy::auth::{check_auth_with_context, RoomState, StateProvider};
 use rezzy::basespec::rezzy_types::{EventProvider, LeanEvent, StateResVersion};
 use rezzy::JsonValue as Value;
@@ -121,6 +126,32 @@ impl RoomAuthState {
             state.insert(key, lean);
         }
         Ok(Self { state })
+    }
+
+    /// Build state from `(event_id, event)` pairs after dropping events that
+    /// an accepted seal excludes from its causal past.
+    ///
+    /// Call this before state resolution so a state event signed by the
+    /// sealing server below the sealed height, but outside the seal's causal
+    /// past, cannot be selected. `graph` must contain the candidates and the
+    /// seal's ancestry; `seal_id` is the resolved seal, or `None` when the
+    /// room has none.
+    ///
+    /// # Errors
+    /// As [`Self::from_state_events`].
+    pub fn from_state_events_after_seal<I>(
+        events: I,
+        graph: &SealGraph,
+        seal_id: Option<&str>,
+    ) -> Result<Self, RezzyError>
+    where
+        I: IntoIterator<Item = (String, Value)>,
+    {
+        Self::from_state_events(
+            events
+                .into_iter()
+                .filter(|(event_id, _)| graph.cutover_allows(event_id, seal_id)),
+        )
     }
 
     /// The selected state as a Rezzy `RoomState`.

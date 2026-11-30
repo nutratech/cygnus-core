@@ -1363,12 +1363,15 @@ pub fn apply_external_commit(
     // A replay for a result this device already holds needs no base state:
     // verify the signed GroupInfo against that result and the joiner's key.
     if let Some(held) = entry.branch(&new_id) {
+        let Some(expected_context) = stored_group_context(held.group(), held.provider()) else {
+            return Ok(ApplyOutcome::Rejected("mismatch:group_info"));
+        };
         let summary = match verify_commit_group_info(
             held.group(),
             held.provider(),
             &verifiable,
             &ctx.sender,
-            None,
+            Some(&expected_context),
             Some(held.group()),
         ) {
             Ok(()) if held.epoch() == new_epoch => summarize(held.group(), group_id, new_id)?,
