@@ -1364,7 +1364,7 @@ pub fn apply_external_commit(
     // verify the signed GroupInfo against that result and the joiner's key.
     if let Some(held) = entry.branch(&new_id) {
         let Some(expected_context) = stored_group_context(held.group(), held.provider()) else {
-            return Ok(ApplyOutcome::Rejected("mismatch:group_info"));
+            return Err(RegistryError::BadState("held group context is unavailable").into());
         };
         let summary = match verify_commit_group_info(
             held.group(),
@@ -1576,7 +1576,7 @@ fn apply_event(
             return Ok(ApplyOutcome::Rejected("mismatch:group_info"));
         }
         let Some(expected_context) = stored_group_context(held.group(), held.provider()) else {
-            return Ok(ApplyOutcome::Rejected("mismatch:group_info"));
+            return Err(RegistryError::BadState("held group context is unavailable").into());
         };
         let summary = match verify_commit_group_info(
             held.group(),

@@ -65,12 +65,15 @@ fn mls<E: Debug>(error: E) -> Error {
     Error::Mls(format!("{error:?}"))
 }
 
-fn validate_add_credential(key_package: &KeyPackage) -> Result<()> {
-    let basic = BasicCredential::try_from(key_package.leaf_node().credential().clone())
-        .map_err(|_| Error::Identity("KeyPackage credential"))?;
-    MemberIdentity::from_credential_bytes(basic.identity())
-        .map_err(|_| Error::Identity("KeyPackage credential"))?;
+fn validate_leaf_credential(leaf: &LeafNode, detail: &'static str) -> Result<()> {
+    let basic = BasicCredential::try_from(leaf.credential().clone())
+        .map_err(|_| Error::Identity(detail))?;
+    MemberIdentity::from_credential_bytes(basic.identity()).map_err(|_| Error::Identity(detail))?;
     Ok(())
+}
+
+fn validate_add_credential(key_package: &KeyPackage) -> Result<()> {
+    validate_leaf_credential(key_package.leaf_node(), "KeyPackage credential")
 }
 
 /// A Cygnus member identity as committed by an MLS credential.
@@ -417,8 +420,9 @@ impl DmlsClient {
     /// # Errors
     ///
     /// Returns [`Error::NoGroup`] if this client has no group, or
-    /// [`Error::Identity`] if a staged Add contains a non-Cygnus credential,
-    /// or [`Error::Mls`] if `OpenMLS` rejects the message.
+    /// [`Error::Identity`] if a staged Add, Update proposal, or `UpdatePath` leaf
+    /// contains a non-Cygnus credential, or [`Error::Mls`] if `OpenMLS` rejects
+    /// the message.
     pub fn receive(&mut self, message: &[u8]) -> Result<Received> {
         let group = self.group.as_mut().ok_or(Error::NoGroup)?;
         let message = MlsMessageIn::tls_deserialize_exact(message).map_err(mls)?;
@@ -432,6 +436,15 @@ impl DmlsClient {
                 Ok(Received::Application(application.into_bytes()))
             }
             ProcessedMessageContent::StagedCommitMessage(staged) => {
+                if let Some(leaf) = staged.update_path_leaf_node() {
+                    validate_leaf_credential(leaf, "leaf credential")?;
+                }
+                for queued_update in staged.update_proposals() {
+                    validate_leaf_credential(
+                        queued_update.update_proposal().leaf_node(),
+                        "leaf credential",
+                    )?;
+                }
                 for queued_add in staged.add_proposals() {
                     validate_add_credential(queued_add.add_proposal().key_package())?;
                 }
@@ -753,6 +766,71 @@ mod tests {
             Err(Error::Identity("KeyPackage credential"))
         ));
         assert_eq!(alice.epoch(), Some(1));
+    }
+
+    #[test]
+    fn receive_rejects_a_commit_with_a_non_cygnus_update_path() {
+        let mut alice = client(ALICE, "ALICE1", 21);
+        let mut bob = client(BOB, "BOB1", 22);
+        alice.create_group(b"cygnus-dmls-bad-update-path").unwrap();
+        let add = alice.add_member(&bob.key_package().unwrap()).unwrap();
+        bob.join_group(&add.welcome).unwrap();
+
+        let parameters = LeafNodeParameters::builder()
+            .with_credential_with_key(CredentialWithKey {
+                credential: BasicCredential::new(b"not-a-cygnus-identity".to_vec()).into(),
+                signature_key: bob.signer.public().to_vec().into(),
+            })
+            .build();
+        let bundle = bob
+            .group
+            .as_mut()
+            .unwrap()
+            .self_update(&bob.provider, &bob.signer, parameters)
+            .unwrap();
+        let (commit, _welcome, _group_info) = bundle.into_contents();
+
+        assert!(matches!(
+            alice.receive(&commit.to_bytes().unwrap()),
+            Err(Error::Identity("leaf credential"))
+        ));
+        assert_eq!(alice.epoch(), Some(1));
+    }
+
+    #[test]
+    fn receive_rejects_a_commit_with_a_non_cygnus_update_proposal() {
+        let mut alice = client(ALICE, "ALICE1", 23);
+        let mut bob = client(BOB, "BOB1", 24);
+        alice
+            .create_group(b"cygnus-dmls-bad-update-proposal")
+            .unwrap();
+        let add = alice.add_member(&bob.key_package().unwrap()).unwrap();
+        bob.join_group(&add.welcome).unwrap();
+
+        let parameters = LeafNodeParameters::builder()
+            .with_credential_with_key(CredentialWithKey {
+                credential: BasicCredential::new(b"not-a-cygnus-identity".to_vec()).into(),
+                signature_key: bob.signer.public().to_vec().into(),
+            })
+            .build();
+        let (proposal, _) = bob
+            .group
+            .as_mut()
+            .unwrap()
+            .propose_self_update(&bob.provider, &bob.signer, parameters)
+            .unwrap();
+        let Received::Proposal(queued) = alice.receive(&proposal.to_bytes().unwrap()).unwrap()
+        else {
+            panic!("expected a standalone Update proposal");
+        };
+        alice.store_proposal(queued).unwrap();
+        let out = alice.commit_pending_proposals().unwrap();
+
+        assert!(matches!(
+            bob.receive(&out.commit),
+            Err(Error::Identity("leaf credential"))
+        ));
+        assert_eq!(bob.epoch(), Some(1));
     }
 
     #[test]

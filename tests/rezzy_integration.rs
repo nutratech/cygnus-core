@@ -134,6 +134,49 @@ fn cutover_filter_excludes_historical_state_candidates_before_selection() {
     assert_eq!(topic.event_id, current_id);
 }
 
+#[test]
+fn cutover_filter_requires_candidates_and_seal_in_the_graph() {
+    let candidate = with_event_id(json!({
+        "type": "m.room.topic",
+        "state_key": "",
+        "sender": "@server",
+        "room_id": "!room",
+        "depth": 1,
+        "origin_server_ts": 1,
+        "prev_events": [],
+        "auth_events": [],
+        "content": {"topic": "candidate"}
+    }));
+    let id = candidate["event_id"].as_str().unwrap().to_owned();
+
+    let graph = SealGraph::new();
+    assert!(matches!(
+        RoomAuthState::from_state_events_after_seal(
+            [(id.clone(), candidate.clone())],
+            &graph,
+            None
+        ),
+        Err(RezzyError::Parse(_))
+    ));
+
+    let mut graph = SealGraph::new();
+    graph
+        .insert(GraphEvent::plain(&id, &[], "@server", 0))
+        .unwrap();
+    assert!(matches!(
+        RoomAuthState::from_state_events_after_seal(
+            [(id.clone(), candidate.clone())],
+            &graph,
+            Some(&id)
+        ),
+        Err(RezzyError::Parse(_))
+    ));
+    assert!(matches!(
+        RoomAuthState::from_state_events_after_seal([(id, candidate)], &graph, Some("$seal")),
+        Err(RezzyError::Parse(_))
+    ));
+}
+
 fn event_map() -> EventMap {
     [create_event(), member_event()]
         .into_iter()

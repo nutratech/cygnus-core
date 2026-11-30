@@ -138,7 +138,8 @@ impl RoomAuthState {
     /// room has none.
     ///
     /// # Errors
-    /// As [`Self::from_state_events`].
+    /// [`RezzyError::Parse`] if `seal_id` does not identify a seal in `graph`,
+    /// any candidate is absent from `graph`, or as [`Self::from_state_events`].
     pub fn from_state_events_after_seal<I>(
         events: I,
         graph: &SealGraph,
@@ -147,6 +148,21 @@ impl RoomAuthState {
     where
         I: IntoIterator<Item = (String, Value)>,
     {
+        if let Some(seal_id) = seal_id {
+            if graph.get(seal_id).is_none_or(|event| event.seal.is_none()) {
+                return Err(RezzyError::Parse(format!(
+                    "seal {seal_id} is missing from the seal graph or is not a seal"
+                )));
+            }
+        }
+        let events: Vec<_> = events.into_iter().collect();
+        for (event_id, _) in &events {
+            if graph.get(event_id).is_none() {
+                return Err(RezzyError::Parse(format!(
+                    "state candidate {event_id} is missing from the seal graph"
+                )));
+            }
+        }
         Self::from_state_events(
             events
                 .into_iter()

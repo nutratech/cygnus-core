@@ -77,18 +77,18 @@ Status:
 
 ### G1 and G7 (10)
 
-| #   | Check                                                          | Status | Rust evidence / gap                                                                                                                                                                                                           |
-| --- | -------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 28  | G1 control: retired key refused at the current tip             | done   | `auth_p4_p5` rejects the retired h=0 key at A's current tip (same scenario as #22).                                                                                                                                           |
-| 29  | Create and `signer_links` use the actual server signing height | done   | `p1_g7_fixtures`: the create is signed at A's creator-chain tip (h=1); A's genesis epoch (`links` [A0]) and Alice's epoch verify through `signer_links` at h=1, not at the subject height.                                    |
-| 30  | Creator and signer chains bound to the subject server          | done   | `p1_g7_fixtures`: A's create signature moved under B fails; A's and B's epochs reject each other's signer chains.                                                                                                             |
-| 31  | Seal signature verifies under the active epoch                 | done   | `auth::authorize_seal` verifies the subject server's current tip key and the epoch height.                                                                                                                                    |
-| 32  | Seal sender must be custodied by the subject server            | done   | `auth_seal` accepts a joined sender whose active user epoch names the subject server.                                                                                                                                         |
-| 33  | Sender custodied by another server rejected                    | done   | `auth_seal` rejects a sender whose user epoch names a different custodian.                                                                                                                                                    |
-| 34  | Non-joined seal sender rejected                                | done   | `auth_seal` rejects a sender whose membership is not `join`.                                                                                                                                                                  |
-| 35  | Honest old-height ancestor survives                            | done   | `seal::cutover_filter_keeps_only_the_seal_causal_past`.                                                                                                                                                                       |
-| 36  | Historical-branch message excluded by the resolved seal        | done   | `seal::a_higher_seals_ancestry_decides_which_old_events_survive`.                                                                                                                                                             |
-| 37  | Historical-branch state event excluded before state resolution | done   | `rezzy_integration::cutover_filter_excludes_historical_state_candidates_before_selection`: `RoomAuthState::from_state_events_after_seal` applies the resolved seal's causal-past filter to state candidates before selection. |
+| #   | Check                                                          | Status  | Rust evidence / gap                                                                                                                                                                                                     |
+| --- | -------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 28  | G1 control: retired key refused at the current tip             | done    | `auth_p4_p5` rejects the retired h=0 key at A's current tip (same scenario as #22).                                                                                                                                     |
+| 29  | Create and `signer_links` use the actual server signing height | done    | `p1_g7_fixtures`: the create is signed at A's creator-chain tip (h=1); A's genesis epoch (`links` [A0]) and Alice's epoch verify through `signer_links` at h=1, not at the subject height.                              |
+| 30  | Creator and signer chains bound to the subject server          | done    | `p1_g7_fixtures`: A's create signature moved under B fails; A's and B's epochs reject each other's signer chains.                                                                                                       |
+| 31  | Seal signature verifies under the active epoch                 | done    | `auth::authorize_seal` verifies the subject server's current tip key and the epoch height.                                                                                                                              |
+| 32  | Seal sender must be custodied by the subject server            | done    | `auth_seal` accepts a joined sender whose active user epoch names the subject server.                                                                                                                                   |
+| 33  | Sender custodied by another server rejected                    | done    | `auth_seal` rejects a sender whose user epoch names a different custodian.                                                                                                                                              |
+| 34  | Non-joined seal sender rejected                                | done    | `auth_seal` rejects a sender whose membership is not `join`.                                                                                                                                                            |
+| 35  | Honest old-height ancestor survives                            | done    | `seal::cutover_filter_keeps_only_the_seal_causal_past`.                                                                                                                                                                 |
+| 36  | Historical-branch message excluded by the resolved seal        | done    | `seal::a_higher_seals_ancestry_decides_which_old_events_survive`.                                                                                                                                                       |
+| 37  | Historical-branch state event excluded before state resolution | partial | `RoomAuthState::from_state_events_after_seal` and its test apply the resolved seal's causal-past filter to a state candidate, but state resolution is caller-owned and no production path invokes the filter before it. |
 
 ### P6 — redaction (3)
 
@@ -135,15 +135,15 @@ rules, so it is listed here.
 | P3 rebinding    |      2 |      2 |       0 |            0 |
 | P4 relays       |      7 |      7 |       0 |            0 |
 | P5 retired keys |      6 |      6 |       0 |            0 |
-| G1/G7           |     10 |     10 |       0 |            0 |
+| G1/G7           |     10 |      9 |       1 |            0 |
 | P6 redaction    |      3 |      3 |       0 |            0 |
 | P7 certificates |      3 |      3 |       0 |            0 |
 | P8 encodings    |      9 |      9 |       0 |            0 |
-| **Total**       | **53** | **53** |   **0** |        **0** |
+| **Total**       | **53** | **52** |   **1** |        **0** |
 
-All 53 PDU checks are covered. Check 37 filters state-event candidates through
-the resolved seal before state resolution; the resolver itself remains
-caller-owned. P1 check 0 and P4 check 21 run through
+52 of the 53 PDU checks are done; check 37 is partial because state resolution
+is caller-owned and no production path applies the cutover filter before it. P1
+check 0 and P4 check 21 run through
 `rezzy_integration::authorize_pdu`, which validates `auth_events` citations
 against the state-before, applies v12 base auth where it applies, and then the
 Cygnus overlay. G7 seal authorization (31–34) runs through
