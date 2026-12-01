@@ -422,6 +422,19 @@ pub fn dmls_has_group(group_id_json: &str) -> Result<bool, JsError> {
     api::has_group(&registry(), group_id_json).map_err(|error| js(&error))
 }
 
+/// List the `principal:device_id` members of one held branch.
+///
+/// Returns `{status:"ok", members}` or `{status:"deferred", reason:
+/// "missing_base_state"}` when the branch is not held. A registry builder uses
+/// this to include the members of the branches a Commit or merge resolves.
+///
+/// # Errors
+/// Throws for a malformed group id or commit id, or an MLS failure.
+#[wasm_bindgen(js_name = dmlsMembers)]
+pub fn dmls_members(group_id: &str, commit_id: &str) -> Result<String, JsError> {
+    api::members(&registry(), group_id, commit_id).map_err(|error| js(&error))
+}
+
 /// List the `principal:device_id` members of the resulting tree in a Commit's
 /// `group_info`, without touching any held group.
 ///
