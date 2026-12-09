@@ -24,9 +24,9 @@ pub use link::{Body, Kind, Link, Payload};
 pub use principal::Principal;
 
 /// Domain tag for rotation-key commitments (§2.1), including trailing NUL.
-pub const ROT_TAG: &[u8] = b"matrix-cygnus-rot-v2\0";
+pub const ROT_TAG: &[u8] = b"matrix-cygnus-rot-v1\0";
 /// Domain tag for link signatures (§2.4), including trailing NUL.
-pub const LINK_TAG: &[u8] = b"matrix-cygnus-link-v2\0";
+pub const LINK_TAG: &[u8] = b"matrix-cygnus-link-v1\0";
 /// `sig_alg` value for Ed25519 (§2.7). The registry is closed: every other
 /// value is invalid in this room version.
 pub const ALG_ED25519: u8 = 0x01;

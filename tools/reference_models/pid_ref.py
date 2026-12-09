@@ -40,8 +40,8 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 VERSION = 1
 KIND_SERVER = 1
 KIND_USER = 2
-TAG_COMMIT = b"matrix-cygnus-rot-v2\x00"
-TAG_LINK = b"matrix-cygnus-link-v2\x00"
+TAG_COMMIT = b"matrix-cygnus-rot-v1\x00"
+TAG_LINK = b"matrix-cygnus-link-v1\x00"
 
 # Closed signature-algorithm registry, fixed by the room version. Each entry
 # gives (public key length, signature length). A value not listed here is
@@ -1650,7 +1650,7 @@ def appendix_a_text() -> str:
     out += ["", "<!-- markdownlint-enable MD013 -->", ""]
     out += ["### A.2 Commitments", ""]
     out += [
-        '$C = \\text{BLAKE3}(\\texttt{"matrix-cygnus-rot-v2\\textbackslash 0"} '
+        '$C = \\text{BLAKE3}(\\texttt{"matrix-cygnus-rot-v1\\textbackslash 0"} '
         "\\parallel \\texttt{sig\\_alg} \\parallel K)$, with `sig_alg` = `01` for every key here.",
         "",
         "<!-- markdownlint-disable MD013 -->",
