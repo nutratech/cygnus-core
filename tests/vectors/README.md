@@ -20,7 +20,7 @@ maintained here.
 | `pid_known_gaps.json`  | `proposals/pid_known_gaps.json`  | `61159a3aac4536fc85d62c86a5acbda0d438c05920b5d60ee2a678d42c9cc9cb` |
 
 - Source: `https://gitlab.com/wombat-foundation/proposals` (or the
-  `../proposals` checkout), commit `430922db8f0bb5841c0edbf01075e1b8566a449e`.
+  `../proposals` checkout), commit `8b9c90344f6a5add1e49c57b730e9d71dd702184`.
 - License: Apache License 2.0. See `LICENSE-APACHE`, copied from the source
   repository's `LICENSE`.
 - Regenerating: the vectors are produced by `proposals/pid_ref.py` and

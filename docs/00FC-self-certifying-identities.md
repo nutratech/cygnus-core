@@ -99,15 +99,19 @@ authenticate it.
 
 <!-- markdownlint-disable MD013 -->
 
-| Offset     | Field             | Size      | Rule                                                                  |
-| ---------- | ----------------- | --------- | --------------------------------------------------------------------- |
-| 106        | `custodian`       | 32        | $D_0$ of the custodian server principal                               |
-| 138        | `msk_flag`        | 1         | `0x00` or `0x01`                                                      |
-| 139        | `master_key`      | 0 or 32   | Present iff `msk_flag` is `0x01`: the user's cross-signing master key |
-| 139 or 171 | `uid_len`         | 2         | 4–255                                                                 |
-| next       | `display_user_id` | `uid_len` | ASCII `@localpart:server_name`; §8 governs display verification       |
+| Offset     | Field             | Size      | Rule                                                                                  |
+| ---------- | ----------------- | --------- | ------------------------------------------------------------------------------------- |
+| 106        | `custodian`       | 32        | $D_0$ of the custodian server principal                                               |
+| 138        | `msk_flag`        | 1         | `0x00` or `0x01`                                                                      |
+| 139        | `master_key`      | 0 or 32   | Present iff `msk_flag` is `0x01`: the user's cross-signing master key, always Ed25519 |
+| 139 or 171 | `uid_len`         | 2         | 4–255                                                                                 |
+| next       | `display_user_id` | `uid_len` | ASCII `@localpart:server_name`; §8 governs display verification                       |
 
 <!-- markdownlint-enable MD013 -->
+
+The 32-byte sizes here are fixed, not derived from `sig_alg`. `custodian` is a BLAKE3 digest. `master_key` is a Matrix
+cross-signing key, which stays Ed25519 and carries no algorithm byte (§2.7, §5.2.1); making it agile would be a format
+change to this payload, not a registry entry.
 
 #### 2.4 Trailers
 
