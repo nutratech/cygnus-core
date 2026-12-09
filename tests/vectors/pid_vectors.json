@@ -22,71 +22,480 @@
     "usr_msk": "6e32c19741f0af8260612ae99fd13d8a38944722e08964dd239738f552a6153b"
   },
   "commitments": {
-    "C(srv_a_rot_1)": "7f2e355a22ff8162702287b6e7a9892a941caf8e0cded681415d1bd4bdc9746f",
-    "C(srv_a_rot_2)": "8aba05e2e56854907f2cda297b829700c0477a48905d4da04cb8fc864e38d563",
-    "C(srv_b_rot_1)": "20ec6bf48b5221a4a729902c6570beaed9acb3075ef6d00cb925f79659cd6b10",
-    "C(usr_rot_1)": "72ea220b5a8168384d84017d2de826650b60cf6d6bda1e091965afcf6399d6fa",
-    "C(usr_rot_2)": "d6336a7298d7f992dfa490c3069139705db7ae8729f23dabc84a62b17946b515"
+    "C(srv_a_rot_1)": "f9d0d7320bedf18aa9c5d23337a84d075f401d9ef8d9eaec6934efd52e3147ef",
+    "C(srv_a_rot_2)": "882dd7f6d822998097e5ce59a7d141839e83c69f3b4dfddf3e5a0baaeada3343",
+    "C(srv_b_rot_1)": "7b2d632471c563dcf49f81972987e40ee34cc2d70c3e42d93b760b27145d76d6",
+    "C(usr_rot_1)": "6c6485abe84ad598669128a7d946ddffcca20df31f69e892baffeda17fa91a23",
+    "C(usr_rot_2)": "f1a9d62eb8cfd6205a5c08d79ecc3423067a39d9a3f164a266a77cca1b08c269"
   },
   "links": {
     "A0_server_genesis": {
       "height": 0,
-      "body_len": 156,
+      "body_len": 157,
       "trailer_len": 64,
-      "body_hex": "01010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007f2e355a22ff8162702287b6e7a9892a941caf8e0cded681415d1bd4bdc9746f8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c0010636861742e6578616d706c652e6f7267",
-      "trailer_hex": "08afa760d0e273467cf4473f6b63c69b76aaef440244c94da7a3d68a42bd4000147b7b8beed48fb1da5c76622d0775d2826925f6e3fba79cd14df185d617d50f",
-      "link_b64u": "AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB_LjVaIv-BYnAih7bnqYkqlByvjgze1oFBXRvUvcl0b4qI4910CfGV_VLbLTy6XXLKZwm_HZQSG_N0iAG0D29cABBjaGF0LmV4YW1wbGUub3JnCK-nYNDic0Z89Ec_a2PGm3aq70QCRMlNp6PWikK9QAAUe3uL7tSPsdpcdmItB3XSgmkl9uP7p5zRTfGF1hfVDw",
-      "digest_hex": "d40ade1c63fb0afec43199211370a19df1ff991ea9a839812fd08fa41afcef20",
-      "next_commit_hex": "7f2e355a22ff8162702287b6e7a9892a941caf8e0cded681415d1bd4bdc9746f",
-      "principal": "1AreHGP7Cv7EMZkhE3ChnfH_mR6pqDmBL9CPpBr87yA"
+      "body_hex": "0101000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000f9d0d7320bedf18aa9c5d23337a84d075f401d9ef8d9eaec6934efd52e3147ef018a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c0010636861742e6578616d706c652e6f7267",
+      "trailer_hex": "6b11db792aa7b22d57fb92e1018b44c4be264dd0383397ecc9adf01ae7d7b031d2d097870f88614002480d04386d1a2235feda681af588465229e21103628104",
+      "link_b64u": "AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD50NcyC-3xiqnF0jM3qE0HX0AdnvjZ6uxpNO_VLjFH7wGKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXAAQY2hhdC5leGFtcGxlLm9yZ2sR23kqp7ItV_uS4QGLRMS-Jk3QODOX7Mmt8Brn17Ax0tCXhw-IYUACSA0EOG0aIjX-2mga9YhGUiniEQNigQQ",
+      "digest_hex": "e7ac0aadfd6b35e80cda29942561cf32590b634e713610e9a336e46ce4351ca8",
+      "next_commit_hex": "f9d0d7320bedf18aa9c5d23337a84d075f401d9ef8d9eaec6934efd52e3147ef",
+      "fields": [
+        {
+          "offset": 0,
+          "len": 1,
+          "field": "version",
+          "value": "01"
+        },
+        {
+          "offset": 1,
+          "len": 1,
+          "field": "kind",
+          "value": "01  (server)"
+        },
+        {
+          "offset": 2,
+          "len": 32,
+          "field": "root",
+          "value": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "offset": 34,
+          "len": 8,
+          "field": "height",
+          "value": "0000000000000000  (0)"
+        },
+        {
+          "offset": 42,
+          "len": 32,
+          "field": "prev",
+          "value": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "offset": 74,
+          "len": 32,
+          "field": "next_commit",
+          "value": "f9d0d7320bedf18aa9c5d23337a84d075f401d9ef8d9eaec6934efd52e3147ef"
+        },
+        {
+          "offset": 106,
+          "len": 1,
+          "field": "online_alg",
+          "value": "01  (Ed25519)"
+        },
+        {
+          "offset": 107,
+          "len": 32,
+          "field": "online_key",
+          "value": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+        },
+        {
+          "offset": 139,
+          "len": 2,
+          "field": "name_len",
+          "value": "0010  (16)"
+        },
+        {
+          "offset": 141,
+          "len": 16,
+          "field": "server_name",
+          "value": "\"chat.example.org\""
+        }
+      ],
+      "online_alg": 1,
+      "principal": "56wKrf1rNegM2imUJWHPMlkLY05xNhDpozbkbOQ1HKg"
     },
     "A1_server_rotation": {
       "height": 1,
-      "body_len": 156,
-      "trailer_len": 96,
-      "body_hex": "0101d40ade1c63fb0afec43199211370a19df1ff991ea9a839812fd08fa41afcef200000000000000001d40ade1c63fb0afec43199211370a19df1ff991ea9a839812fd08fa41afcef208aba05e2e56854907f2cda297b829700c0477a48905d4da04cb8fc864e38d563ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d10010636861742e6578616d706c652e6f7267",
-      "trailer_hex": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3947f4d8187550c3d1b17bab3f59646b9342cdf94a7ce50e4c8baa7956532e9ad413d35320f3fa375bcad4b930ad3c46cb14fe7f0a4fda3754937a11fac8d4f9e02",
-      "link_b64u": "AQHUCt4cY_sK_sQxmSETcKGd8f-ZHqmoOYEv0I-kGvzvIAAAAAAAAAAB1AreHGP7Cv7EMZkhE3ChnfH_mR6pqDmBL9CPpBr87yCKugXi5WhUkH8s2il7gpcAwEd6SJBdTaBMuPyGTjjVY-1JKMYo0cLG6ukDOJBZlWEpWSc6XGP5NjbBRhSshzfRABBjaGF0LmV4YW1wbGUub3JngTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5R_TYGHVQw9Gxe6s_WWRrk0LN-Up85Q5Mi6p5VlMumtQT01Mg8_o3W8rUuTCtPEbLFP5_Ck_aN1STehH6yNT54C",
-      "digest_hex": "30eb42dad2e14b75855888ae0093a9cf9248f366d491841456835f5305e77d50",
-      "next_commit_hex": "8aba05e2e56854907f2cda297b829700c0477a48905d4da04cb8fc864e38d563"
+      "body_len": 157,
+      "trailer_len": 97,
+      "body_hex": "0101e7ac0aadfd6b35e80cda29942561cf32590b634e713610e9a336e46ce4351ca80000000000000001e7ac0aadfd6b35e80cda29942561cf32590b634e713610e9a336e46ce4351ca8882dd7f6d822998097e5ce59a7d141839e83c69f3b4dfddf3e5a0baaeada334301ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d10010636861742e6578616d706c652e6f7267",
+      "trailer_hex": "018139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b3940bee0c2385eea119e2033eeda8a3c0a74205b4a2cf1a9384843a525bfa7509e325f1430edab3ccdd25d0fabb44026a229088de15f1746172e74a77fc75840a08",
+      "link_b64u": "AQHnrAqt_Ws16AzaKZQlYc8yWQtjTnE2EOmjNuRs5DUcqAAAAAAAAAAB56wKrf1rNegM2imUJWHPMlkLY05xNhDpozbkbOQ1HKiILdf22CKZgJflzlmn0UGDnoPGnztN_d8-Wguq6tozQwHtSSjGKNHCxurpAziQWZVhKVknOlxj-TY2wUYUrIc30QAQY2hhdC5leGFtcGxlLm9yZwGBOXcOqH0XX1ajVGbDTH7My42KkbTuN6Jd9g9bj8mzlAvuDCOF7qEZ4gM-7aijwKdCBbSizxqThIQ6Ulv6dQnjJfFDDtqzzN0l0Pq7RAJqIpCI3hXxdGFy50p3_HWECgg",
+      "digest_hex": "0ac1c0f8ae780868f81f701e00d64ca1a021258ef92d491ccb154075e4671183",
+      "next_commit_hex": "882dd7f6d822998097e5ce59a7d141839e83c69f3b4dfddf3e5a0baaeada3343",
+      "fields": [
+        {
+          "offset": 0,
+          "len": 1,
+          "field": "version",
+          "value": "01"
+        },
+        {
+          "offset": 1,
+          "len": 1,
+          "field": "kind",
+          "value": "01  (server)"
+        },
+        {
+          "offset": 2,
+          "len": 32,
+          "field": "root",
+          "value": "e7ac0aadfd6b35e80cda29942561cf32590b634e713610e9a336e46ce4351ca8"
+        },
+        {
+          "offset": 34,
+          "len": 8,
+          "field": "height",
+          "value": "0000000000000001  (1)"
+        },
+        {
+          "offset": 42,
+          "len": 32,
+          "field": "prev",
+          "value": "e7ac0aadfd6b35e80cda29942561cf32590b634e713610e9a336e46ce4351ca8"
+        },
+        {
+          "offset": 74,
+          "len": 32,
+          "field": "next_commit",
+          "value": "882dd7f6d822998097e5ce59a7d141839e83c69f3b4dfddf3e5a0baaeada3343"
+        },
+        {
+          "offset": 106,
+          "len": 1,
+          "field": "online_alg",
+          "value": "01  (Ed25519)"
+        },
+        {
+          "offset": 107,
+          "len": 32,
+          "field": "online_key",
+          "value": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+        },
+        {
+          "offset": 139,
+          "len": 2,
+          "field": "name_len",
+          "value": "0010  (16)"
+        },
+        {
+          "offset": 141,
+          "len": 16,
+          "field": "server_name",
+          "value": "\"chat.example.org\""
+        }
+      ],
+      "sig_alg": 1,
+      "rotation_key_hex": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "online_alg": 1
     },
     "B0_server_genesis": {
       "height": 0,
-      "body_len": 158,
+      "body_len": 159,
       "trailer_len": 64,
-      "body_hex": "010100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000020ec6bf48b5221a4a729902c6570beaed9acb3075ef6d00cb925f79659cd6b10d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c977873700127365636f6e642e6578616d706c652e6e6574",
-      "trailer_hex": "8573171dab58688d2720083ee88d00c0ff9ce478919c10a53d2d731b834373b3fcfaa6ec9bcd575d6dc59efd9bd682f8122301a9316599528cac7fceba202903",
-      "link_b64u": "AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAg7Gv0i1IhpKcpkCxlcL6u2ayzB1720Ay5JfeWWc1rENBKsjJ0K7SrOhNovUYV5ObQIkq3GgFrr4UgozLJd4c3ABJzZWNvbmQuZXhhbXBsZS5uZXSFcxcdq1hojScgCD7ojQDA_5zkeJGcEKU9LXMbg0Nzs_z6puybzVddbcWe_ZvWgvgSIwGpMWWZUoysf866ICkD",
-      "digest_hex": "0b91f851b71e6e8cdc638e7f4bdb8e177bb9250e26cc4db6437a3b1575308a7a",
-      "next_commit_hex": "20ec6bf48b5221a4a729902c6570beaed9acb3075ef6d00cb925f79659cd6b10",
-      "principal": "C5H4UbcebozcY45_S9uOF3u5JQ4mzE22Q3o7FXUwino"
+      "body_hex": "01010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007b2d632471c563dcf49f81972987e40ee34cc2d70c3e42d93b760b27145d76d601d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c977873700127365636f6e642e6578616d706c652e6e6574",
+      "trailer_hex": "2cd953886fabf6e48ffd384ed979ccf3dcdf06587328b2519cd461b8628bdd3a635e9809460b79d5cdf6e86504c50ffd2e7645dcb1ae5aa7d7e54e298f65e80f",
+      "link_b64u": "AQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB7LWMkccVj3PSfgZcph-QO40zC1ww-Qtk7dgsnFF121gHQSrIydCu0qzoTaL1GFeTm0CJKtxoBa6-FIKMyyXeHNwASc2Vjb25kLmV4YW1wbGUubmV0LNlTiG-r9uSP_ThO2XnM89zfBlhzKLJRnNRhuGKL3TpjXpgJRgt51c326GUExQ_9LnZF3LGuWqfX5U4pj2XoDw",
+      "digest_hex": "0b51565df8a9569e398f2ecdc0968b93c8ac80fa960edb909c96e8f78a38b561",
+      "next_commit_hex": "7b2d632471c563dcf49f81972987e40ee34cc2d70c3e42d93b760b27145d76d6",
+      "fields": [
+        {
+          "offset": 0,
+          "len": 1,
+          "field": "version",
+          "value": "01"
+        },
+        {
+          "offset": 1,
+          "len": 1,
+          "field": "kind",
+          "value": "01  (server)"
+        },
+        {
+          "offset": 2,
+          "len": 32,
+          "field": "root",
+          "value": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "offset": 34,
+          "len": 8,
+          "field": "height",
+          "value": "0000000000000000  (0)"
+        },
+        {
+          "offset": 42,
+          "len": 32,
+          "field": "prev",
+          "value": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "offset": 74,
+          "len": 32,
+          "field": "next_commit",
+          "value": "7b2d632471c563dcf49f81972987e40ee34cc2d70c3e42d93b760b27145d76d6"
+        },
+        {
+          "offset": 106,
+          "len": 1,
+          "field": "online_alg",
+          "value": "01  (Ed25519)"
+        },
+        {
+          "offset": 107,
+          "len": 32,
+          "field": "online_key",
+          "value": "d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+        },
+        {
+          "offset": 139,
+          "len": 2,
+          "field": "name_len",
+          "value": "0012  (18)"
+        },
+        {
+          "offset": 141,
+          "len": 18,
+          "field": "server_name",
+          "value": "\"second.example.net\""
+        }
+      ],
+      "online_alg": 1,
+      "principal": "C1FWXfipVp45jy7NwJaLk8isgPqWDtuQnJbo94o4tWE"
     },
     "U0_user_genesis": {
       "height": 0,
       "body_len": 196,
       "trailer_len": 0,
-      "body_hex": "010200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000072ea220b5a8168384d84017d2de826650b60cf6d6bda1e091965afcf6399d6fad40ade1c63fb0afec43199211370a19df1ff991ea9a839812fd08fa41afcef20016e32c19741f0af8260612ae99fd13d8a38944722e08964dd239738f552a6153b001740616c6963653a636861742e6578616d706c652e6f7267",
+      "body_hex": "01020000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000006c6485abe84ad598669128a7d946ddffcca20df31f69e892baffeda17fa91a23e7ac0aadfd6b35e80cda29942561cf32590b634e713610e9a336e46ce4351ca8016e32c19741f0af8260612ae99fd13d8a38944722e08964dd239738f552a6153b001740616c6963653a636861742e6578616d706c652e6f7267",
       "trailer_hex": "",
-      "link_b64u": "AQIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABy6iILWoFoOE2EAX0t6CZlC2DPbWvaHgkZZa_PY5nW-tQK3hxj-wr-xDGZIRNwoZ3x_5keqag5gS_Qj6Qa_O8gAW4ywZdB8K-CYGEq6Z_RPYo4lEci4Ilk3SOXOPVSphU7ABdAYWxpY2U6Y2hhdC5leGFtcGxlLm9yZw",
-      "digest_hex": "748fcd6fca5accc50c016c89e333050ed2677ed34a63042eda9b861243c170a6",
-      "next_commit_hex": "72ea220b5a8168384d84017d2de826650b60cf6d6bda1e091965afcf6399d6fa",
-      "principal": "dI_Nb8pazMUMAWyJ4zMFDtJnftNKYwQu2puGEkPBcKY"
+      "link_b64u": "AQIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABsZIWr6ErVmGaRKKfZRt3_zKIN8x9p6JK6_-2hf6kaI-esCq39azXoDNoplCVhzzJZC2NOcTYQ6aM25GzkNRyoAW4ywZdB8K-CYGEq6Z_RPYo4lEci4Ilk3SOXOPVSphU7ABdAYWxpY2U6Y2hhdC5leGFtcGxlLm9yZw",
+      "digest_hex": "ca27b920448b31a91dc65c006b79445d147af5495c92c9e79e7c3e6b399fd809",
+      "next_commit_hex": "6c6485abe84ad598669128a7d946ddffcca20df31f69e892baffeda17fa91a23",
+      "fields": [
+        {
+          "offset": 0,
+          "len": 1,
+          "field": "version",
+          "value": "01"
+        },
+        {
+          "offset": 1,
+          "len": 1,
+          "field": "kind",
+          "value": "02  (user)"
+        },
+        {
+          "offset": 2,
+          "len": 32,
+          "field": "root",
+          "value": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "offset": 34,
+          "len": 8,
+          "field": "height",
+          "value": "0000000000000000  (0)"
+        },
+        {
+          "offset": 42,
+          "len": 32,
+          "field": "prev",
+          "value": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "offset": 74,
+          "len": 32,
+          "field": "next_commit",
+          "value": "6c6485abe84ad598669128a7d946ddffcca20df31f69e892baffeda17fa91a23"
+        },
+        {
+          "offset": 106,
+          "len": 32,
+          "field": "custodian",
+          "value": "e7ac0aadfd6b35e80cda29942561cf32590b634e713610e9a336e46ce4351ca8"
+        },
+        {
+          "offset": 138,
+          "len": 1,
+          "field": "msk_flag",
+          "value": "01"
+        },
+        {
+          "offset": 139,
+          "len": 32,
+          "field": "master_key",
+          "value": "6e32c19741f0af8260612ae99fd13d8a38944722e08964dd239738f552a6153b"
+        },
+        {
+          "offset": 171,
+          "len": 2,
+          "field": "uid_len",
+          "value": "0017  (23)"
+        },
+        {
+          "offset": 173,
+          "len": 23,
+          "field": "display_user_id",
+          "value": "\"@alice:chat.example.org\""
+        }
+      ],
+      "principal": "yie5IESLMakdxlwAa3lEXRR69Ulcksnnnnw-azmf2Ak"
     },
     "U1_user_migration": {
       "height": 1,
       "body_len": 198,
-      "trailer_len": 96,
-      "body_hex": "0102748fcd6fca5accc50c016c89e333050ed2677ed34a63042eda9b861243c170a60000000000000001748fcd6fca5accc50c016c89e333050ed2677ed34a63042eda9b861243c170a6d6336a7298d7f992dfa490c3069139705db7ae8729f23dabc84a62b17946b5150b91f851b71e6e8cdc638e7f4bdb8e177bb9250e26cc4db6437a3b1575308a7a016e32c19741f0af8260612ae99fd13d8a38944722e08964dd239738f552a6153b001940616c6963653a7365636f6e642e6578616d706c652e6e6574",
-      "trailer_hex": "884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0bb0a80ec61b2bcbc6273f02411c50fcf40196706460218b7b9a411e16e372ba47edcdb61da869ec9f654d944bb308a4648aadf78e5014ffd64454094010331300",
-      "link_b64u": "AQJ0j81vylrMxQwBbInjMwUO0md-00pjBC7am4YSQ8FwpgAAAAAAAAABdI_Nb8pazMUMAWyJ4zMFDtJnftNKYwQu2puGEkPBcKbWM2pymNf5kt-kkMMGkTlwXbeuhynyPavISmKxeUa1FQuR-FG3Hm6M3GOOf0vbjhd7uSUOJsxNtkN6OxV1MIp6AW4ywZdB8K-CYGEq6Z_RPYo4lEci4Ilk3SOXOPVSphU7ABlAYWxpY2U6c2Vjb25kLmV4YW1wbGUubmV0iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQuwqA7GGyvLxic_AkEcUPz0AZZwZGAhi3uaQR4W43K6R-3Nth2oaeyfZU2US7MIpGSKrfeOUBT_1kRUCUAQMxMA",
-      "digest_hex": "e9a8946349b3a868b3f3b7d3d77105dcb6a82e04b704e4c3269836cdefc2a8cc",
-      "next_commit_hex": "d6336a7298d7f992dfa490c3069139705db7ae8729f23dabc84a62b17946b515"
+      "trailer_len": 97,
+      "body_hex": "0102ca27b920448b31a91dc65c006b79445d147af5495c92c9e79e7c3e6b399fd8090000000000000001ca27b920448b31a91dc65c006b79445d147af5495c92c9e79e7c3e6b399fd809f1a9d62eb8cfd6205a5c08d79ecc3423067a39d9a3f164a266a77cca1b08c2690b51565df8a9569e398f2ecdc0968b93c8ac80fa960edb909c96e8f78a38b561016e32c19741f0af8260612ae99fd13d8a38944722e08964dd239738f552a6153b001940616c6963653a7365636f6e642e6578616d706c652e6e6574",
+      "trailer_hex": "01884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0bdc1fd80b07ae29b8d4ef523e0b40d4523ce653f351fb73bc19603f7f2b5535d76c20b98530b37404d51b6d8b651335a83dbc53b5fd27a526f7c9ec9e39840e06",
+      "link_b64u": "AQLKJ7kgRIsxqR3GXABreURdFHr1SVySyeeefD5rOZ_YCQAAAAAAAAAByie5IESLMakdxlwAa3lEXRR69Ulcksnnnnw-azmf2AnxqdYuuM_WIFpcCNeezDQjBno52aPxZKJmp3zKGwjCaQtRVl34qVaeOY8uzcCWi5PIrID6lg7bkJyW6PeKOLVhAW4ywZdB8K-CYGEq6Z_RPYo4lEci4Ilk3SOXOPVSphU7ABlAYWxpY2U6c2Vjb25kLmV4YW1wbGUubmV0AYhLiFf06qFhPGFQTbNNS-rzRlF6DjHePN3U2bQgHZ0L3B_YCweuKbjU71I-C0DUUjzmU_NR-3O8GWA_fytVNddsILmFMLN0BNUbbYtlEzWoPbxTtf0npSb3yeyeOYQOBg",
+      "digest_hex": "c82cfd27e22091e806cfedb04e781f37ceb0dda0be988ce2ddb48960e886e586",
+      "next_commit_hex": "f1a9d62eb8cfd6205a5c08d79ecc3423067a39d9a3f164a266a77cca1b08c269",
+      "fields": [
+        {
+          "offset": 0,
+          "len": 1,
+          "field": "version",
+          "value": "01"
+        },
+        {
+          "offset": 1,
+          "len": 1,
+          "field": "kind",
+          "value": "02  (user)"
+        },
+        {
+          "offset": 2,
+          "len": 32,
+          "field": "root",
+          "value": "ca27b920448b31a91dc65c006b79445d147af5495c92c9e79e7c3e6b399fd809"
+        },
+        {
+          "offset": 34,
+          "len": 8,
+          "field": "height",
+          "value": "0000000000000001  (1)"
+        },
+        {
+          "offset": 42,
+          "len": 32,
+          "field": "prev",
+          "value": "ca27b920448b31a91dc65c006b79445d147af5495c92c9e79e7c3e6b399fd809"
+        },
+        {
+          "offset": 74,
+          "len": 32,
+          "field": "next_commit",
+          "value": "f1a9d62eb8cfd6205a5c08d79ecc3423067a39d9a3f164a266a77cca1b08c269"
+        },
+        {
+          "offset": 106,
+          "len": 32,
+          "field": "custodian",
+          "value": "0b51565df8a9569e398f2ecdc0968b93c8ac80fa960edb909c96e8f78a38b561"
+        },
+        {
+          "offset": 138,
+          "len": 1,
+          "field": "msk_flag",
+          "value": "01"
+        },
+        {
+          "offset": 139,
+          "len": 32,
+          "field": "master_key",
+          "value": "6e32c19741f0af8260612ae99fd13d8a38944722e08964dd239738f552a6153b"
+        },
+        {
+          "offset": 171,
+          "len": 2,
+          "field": "uid_len",
+          "value": "0019  (25)"
+        },
+        {
+          "offset": 173,
+          "len": 25,
+          "field": "display_user_id",
+          "value": "\"@alice:second.example.net\""
+        }
+      ],
+      "sig_alg": 1,
+      "rotation_key_hex": "884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0b"
+    },
+    "U1b_user_conflict": {
+      "height": 1,
+      "body_len": 196,
+      "trailer_len": 97,
+      "body_hex": "0102ca27b920448b31a91dc65c006b79445d147af5495c92c9e79e7c3e6b399fd8090000000000000001ca27b920448b31a91dc65c006b79445d147af5495c92c9e79e7c3e6b399fd8092db2d206a4b59c7d0be2ac4a229c344b5b4b6e835cb861c477eff3b1c49578cae7ac0aadfd6b35e80cda29942561cf32590b634e713610e9a336e46ce4351ca8016e32c19741f0af8260612ae99fd13d8a38944722e08964dd239738f552a6153b001740616c6963653a636861742e6578616d706c652e6f7267",
+      "trailer_hex": "01884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0bd7be56dda4b9fa90f1b1bb58f90e825b2885be48281048e1edcdcd7324fb1e0cca40b6423026fdaa062e73e96646cc4ee908462ff91f90fac2ccb3d6e08d8c0e",
+      "link_b64u": "AQLKJ7kgRIsxqR3GXABreURdFHr1SVySyeeefD5rOZ_YCQAAAAAAAAAByie5IESLMakdxlwAa3lEXRR69Ulcksnnnnw-azmf2AktstIGpLWcfQvirEoinDRLW0tug1y4YcR37_OxxJV4yuesCq39azXoDNoplCVhzzJZC2NOcTYQ6aM25GzkNRyoAW4ywZdB8K-CYGEq6Z_RPYo4lEci4Ilk3SOXOPVSphU7ABdAYWxpY2U6Y2hhdC5leGFtcGxlLm9yZwGIS4hX9OqhYTxhUE2zTUvq80ZReg4x3jzd1Nm0IB2dC9e-Vt2kufqQ8bG7WPkOglsohb5IKBBI4e3NzXMk-x4MykC2QjAm_aoGLnPpZkbMTukIRi_5H5D6wsyz1uCNjA4",
+      "digest_hex": "956a3037c40430ea244fbf6e2f737c30604e2f15182ef2f2e803247f4c97f378",
+      "next_commit_hex": "2db2d206a4b59c7d0be2ac4a229c344b5b4b6e835cb861c477eff3b1c49578ca",
+      "fields": [
+        {
+          "offset": 0,
+          "len": 1,
+          "field": "version",
+          "value": "01"
+        },
+        {
+          "offset": 1,
+          "len": 1,
+          "field": "kind",
+          "value": "02  (user)"
+        },
+        {
+          "offset": 2,
+          "len": 32,
+          "field": "root",
+          "value": "ca27b920448b31a91dc65c006b79445d147af5495c92c9e79e7c3e6b399fd809"
+        },
+        {
+          "offset": 34,
+          "len": 8,
+          "field": "height",
+          "value": "0000000000000001  (1)"
+        },
+        {
+          "offset": 42,
+          "len": 32,
+          "field": "prev",
+          "value": "ca27b920448b31a91dc65c006b79445d147af5495c92c9e79e7c3e6b399fd809"
+        },
+        {
+          "offset": 74,
+          "len": 32,
+          "field": "next_commit",
+          "value": "2db2d206a4b59c7d0be2ac4a229c344b5b4b6e835cb861c477eff3b1c49578ca"
+        },
+        {
+          "offset": 106,
+          "len": 32,
+          "field": "custodian",
+          "value": "e7ac0aadfd6b35e80cda29942561cf32590b634e713610e9a336e46ce4351ca8"
+        },
+        {
+          "offset": 138,
+          "len": 1,
+          "field": "msk_flag",
+          "value": "01"
+        },
+        {
+          "offset": 139,
+          "len": 32,
+          "field": "master_key",
+          "value": "6e32c19741f0af8260612ae99fd13d8a38944722e08964dd239738f552a6153b"
+        },
+        {
+          "offset": 171,
+          "len": 2,
+          "field": "uid_len",
+          "value": "0017  (23)"
+        },
+        {
+          "offset": 173,
+          "len": 23,
+          "field": "display_user_id",
+          "value": "\"@alice:chat.example.org\""
+        }
+      ],
+      "sig_alg": 1,
+      "rotation_key_hex": "884b8857f4eaa1613c61504db34d4beaf346517a0e31de3cddd4d9b4201d9d0b"
     }
   },
   "principals": {
-    "server_A": "~1AreHGP7Cv7EMZkhE3ChnfH_mR6pqDmBL9CPpBr87yA",
-    "server_B": "~C5H4UbcebozcY45_S9uOF3u5JQ4mzE22Q3o7FXUwino",
-    "user_U": "@dI_Nb8pazMUMAWyJ4zMFDtJnftNKYwQu2puGEkPBcKY"
+    "server_A": "~56wKrf1rNegM2imUJWHPMlkLY05xNhDpozbkbOQ1HKg",
+    "server_B": "~C1FWXfipVp45jy7NwJaLk8isgPqWDtuQnJbo94o4tWE",
+    "user_U": "@yie5IESLMakdxlwAa3lEXRR69Ulcksnnnnw-azmf2Ak"
   },
   "checks": [
     {
@@ -188,6 +597,31 @@
       "name": "tampered body fails rotation signature",
       "pass": true,
       "detail": "rejected: bad rotation signature"
+    },
+    {
+      "name": "unregistered rotation-key algorithm in trailer",
+      "pass": true,
+      "detail": "rejected: unregistered rotation-key algorithm"
+    },
+    {
+      "name": "rotation-key algorithm 0x00 in trailer",
+      "pass": true,
+      "detail": "rejected: unregistered rotation-key algorithm"
+    },
+    {
+      "name": "unregistered online_key algorithm in server body",
+      "pass": true,
+      "detail": "rejected: unregistered online_key algorithm"
+    },
+    {
+      "name": "commitment binds the algorithm byte",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "right key bytes under a different committed algorithm",
+      "pass": true,
+      "detail": "rejected: revealed rotation key does not match commitment"
     },
     {
       "name": "T1 ex-custodian burn below an up-to-date tip is stale",

@@ -4,7 +4,10 @@
 //! encoding can never change an identity. All signatures are verified under
 //! ZIP-215 rules (via `ed25519-zebra`).
 
-use crate::{commitment, principal::Principal, Error, LINK_TAG};
+use crate::{
+    commitment_with_alg, principal::Principal, Error, ALG_ED25519, ED25519_KEY_LEN,
+    ED25519_SIG_LEN, LINK_TAG,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use ed25519_zebra::{Signature, SigningKey, VerificationKey};
 
@@ -22,7 +25,9 @@ pub enum Kind {
 /// Kind-specific payload (§2.2, §2.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Payload {
-    /// Server link payload.
+    /// Server link payload. `online_alg` is always [`ALG_ED25519`]: the
+    /// registry (§2.7) is closed, so the codec writes it and rejects any
+    /// other value on parse.
     Server {
         /// Key that signs events at this height.
         online_key: [u8; 32],
@@ -109,6 +114,7 @@ impl Body {
                 if !(1..=255).contains(&n) || !server_name.is_ascii() {
                     return Err(Error::FieldLength("server_name"));
                 }
+                out.push(ALG_ED25519);
                 out.extend_from_slice(online_key);
                 out.extend_from_slice(&u16::try_from(n).expect("<=255").to_be_bytes());
                 out.extend_from_slice(server_name.as_bytes());
@@ -158,6 +164,10 @@ impl Body {
         }
         let payload = match kind {
             Kind::Server => {
+                let online_alg = r.u8()?;
+                if online_alg != ALG_ED25519 {
+                    return Err(Error::Algorithm(online_alg));
+                }
                 let online_key = r.arr()?;
                 let n = usize::from(r.u16()?);
                 if !(1..=255).contains(&n) {
@@ -240,7 +250,8 @@ pub struct Link {
     pub body: Body,
     /// Exact body bytes (what the digest and signatures cover).
     pub body_bytes: Vec<u8>,
-    /// Trailer bytes (§2.4): 64, 0 or 96 long.
+    /// Trailer bytes (§2.4): a 64-byte signature at server genesis, empty at
+    /// user genesis, otherwise `sig_alg ‖ key ‖ signature` (97 bytes for Ed25519).
     pub trailer: Vec<u8>,
 }
 
@@ -252,12 +263,15 @@ impl Link {
     /// Any structural violation of §2.
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         let (body, n) = Body::parse(bytes)?;
-        let expected = match (body.height, body.payload.kind()) {
-            (0, Kind::Server) => 64,
-            (0, Kind::User) => 0,
-            _ => 96,
-        };
         let trailer = &bytes[n..];
+        let expected = match (body.height, body.payload.kind()) {
+            (0, Kind::Server) => ED25519_SIG_LEN,
+            (0, Kind::User) => 0,
+            _ => match trailer.first() {
+                Some(&ALG_ED25519) | None => 1 + ED25519_KEY_LEN + ED25519_SIG_LEN,
+                Some(&a) => return Err(Error::Algorithm(a)),
+            },
+        };
         if trailer.len() != expected {
             return Err(Error::Trailer {
                 expected,
@@ -345,8 +359,8 @@ impl Link {
     pub fn sign_successor(body: Body, rotation: &SigningKey) -> Result<Self, Error> {
         let body_bytes = body.encode()?;
         let key = <[u8; 32]>::from(rotation.verification_key());
-        let sig = rotation.sign(&[LINK_TAG, &body_bytes, &key].concat());
-        let trailer = [key.as_slice(), &sig.to_bytes()].concat();
+        let sig = rotation.sign(&[LINK_TAG, &body_bytes, &[ALG_ED25519], &key].concat());
+        let trailer = [&[ALG_ED25519], key.as_slice(), &sig.to_bytes()].concat();
         Ok(Self {
             body,
             body_bytes,
@@ -404,18 +418,28 @@ impl Link {
                 return Err(Error::Successor("master_key"));
             }
         }
-        if self.trailer.len() != 96 {
+        let expected = 1 + ED25519_KEY_LEN + ED25519_SIG_LEN;
+        let alg = match self.trailer.first() {
+            Some(&a) if a != ALG_ED25519 => return Err(Error::Algorithm(a)),
+            Some(&a) => a,
+            None => return Err(Error::Trailer { expected, got: 0 }),
+        };
+        if self.trailer.len() != expected {
             return Err(Error::Trailer {
-                expected: 96,
+                expected,
                 got: self.trailer.len(),
             });
         }
-        let (key, sig) = self.trailer.split_at(32);
+        let (key, sig) = self.trailer[1..].split_at(ED25519_KEY_LEN);
         let revealed: [u8; 32] = key.try_into().map_err(|_| Error::PublicKey)?;
-        if commitment(&revealed) != p.next_commit {
+        if commitment_with_alg(alg, &revealed) != p.next_commit {
             return Err(Error::Commitment);
         }
-        verify(key, &[LINK_TAG, &self.body_bytes, key].concat(), sig)
+        verify(
+            key,
+            &[LINK_TAG, &self.body_bytes, &[alg], key].concat(),
+            sig,
+        )
     }
 }
 

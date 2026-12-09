@@ -15,12 +15,12 @@ maintained here.
 
 | File                   | Source path                      | SHA-256                                                            |
 | ---------------------- | -------------------------------- | ------------------------------------------------------------------ |
-| `pid_vectors.json`     | `proposals/pid_vectors.json`     | `2f51dc3f6efe73858cb4af13e6c3feff270f620d029b5faeb39fcdec786ce432` |
-| `pid_pdu_vectors.json` | `proposals/pid_pdu_vectors.json` | `54923a7100e9e0566cb46c0d2557a35f017a78bfdbe69ba7702368789034376d` |
+| `pid_vectors.json`     | `proposals/pid_vectors.json`     | `43c7f35e5fd8fc9a3e6162407cf2eaf2bccf2c031ea453042aaaff3f5978d0bc` |
+| `pid_pdu_vectors.json` | `proposals/pid_pdu_vectors.json` | `fd05482bee5f973793cd3aa4e99762b14b60f26ad0da1c1a24b49b706d912c93` |
 | `pid_known_gaps.json`  | `proposals/pid_known_gaps.json`  | `61159a3aac4536fc85d62c86a5acbda0d438c05920b5d60ee2a678d42c9cc9cb` |
 
 - Source: `https://gitlab.com/wombat-foundation/proposals` (or the
-  `../proposals` checkout), commit `4e14a372dbfd5fb5f2aad0aa2a6c1275b6739b19`.
+  `../proposals` checkout), commit `93b7389a2348d7e25b5c48165a779443aefc6e26`.
 - License: Apache License 2.0. See `LICENSE-APACHE`, copied from the source
   repository's `LICENSE`.
 - Regenerating: the vectors are produced by `proposals/pid_ref.py` and

@@ -30,6 +30,8 @@ pub enum Error {
     Base64,
     /// A public key is not a valid Ed25519 point encoding.
     PublicKey,
+    /// `sig_alg` or `online_alg` is not in the registry (§2.7).
+    Algorithm(u8),
     /// A signature did not verify.
     Signature,
     /// The successor does not follow its parent (`what` names the rule).
@@ -74,6 +76,7 @@ impl fmt::Display for Error {
             Self::Principal => f.write_str("malformed principal identifier"),
             Self::Base64 => f.write_str("invalid base64url"),
             Self::PublicKey => f.write_str("invalid public key"),
+            Self::Algorithm(a) => write!(f, "unregistered signature algorithm {a:#04x}"),
             Self::Signature => f.write_str("bad signature"),
             Self::Successor(rule) => write!(f, "successor rule violated: {rule}"),
             Self::Commitment => f.write_str("revealed key does not match commitment"),

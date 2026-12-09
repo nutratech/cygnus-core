@@ -40,8 +40,15 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 VERSION = 1
 KIND_SERVER = 1
 KIND_USER = 2
-TAG_COMMIT = b"matrix-cygnus-rot-v1\x00"
-TAG_LINK = b"matrix-cygnus-link-v1\x00"
+TAG_COMMIT = b"matrix-cygnus-rot-v2\x00"
+TAG_LINK = b"matrix-cygnus-link-v2\x00"
+
+# Closed signature-algorithm registry, fixed by the room version. Each entry
+# gives (public key length, signature length). A value not listed here is
+# invalid wherever it appears; there is no negotiation and no reserved range.
+ALG_ED25519 = 0x01
+ALGS = {ALG_ED25519: (32, 64)}
+ALG_NAMES = {ALG_ED25519: "ed25519"}  # event signature key ID prefix (section 2.7)
 ZERO32 = bytes(32)
 COMMON = struct.Struct(">BB32sQ32s32s")  # 106 bytes
 
@@ -114,8 +121,9 @@ def pub(sk: Ed25519PrivateKey) -> bytes:
     return sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
 
-def commitment(rot_pub: bytes) -> bytes:
-    return blake3_digest(TAG_COMMIT + rot_pub)
+def commitment(rot_pub: bytes, alg: int = ALG_ED25519) -> bytes:
+    """C = BLAKE3(TAG_COMMIT || alg || key): commits to the algorithm and the key."""
+    return blake3_digest(TAG_COMMIT + bytes([alg]) + rot_pub)
 
 
 def verify_sig(pk: bytes, msg: bytes, sig: bytes) -> bool:
@@ -140,6 +148,7 @@ class Link:
     trailer: bytes
     # server payload
     online_key: Optional[bytes] = None
+    online_alg: Optional[int] = None
     server_name: Optional[str] = None
     # user payload
     custodian: Optional[bytes] = None
@@ -160,18 +169,27 @@ class Link:
         return self.digest if self.height == 0 else self.root
 
     @property
+    def sig_alg(self) -> Optional[int]:
+        return self.trailer[0] if self.height > 0 else None
+
+    @property
     def rot_pub(self) -> Optional[bytes]:
-        return self.trailer[:32] if self.height > 0 else None
+        if self.height == 0:
+            return None
+        return self.trailer[1 : 1 + ALGS[self.trailer[0]][0]]
 
 
 def _common(kind, root, height, prev, nc) -> bytes:
     return COMMON.pack(VERSION, kind, root, height, prev, nc)
 
 
-def server_body(root, height, prev, nc, online_key, server_name) -> bytes:
+def server_body(
+    root, height, prev, nc, online_key, server_name, online_alg=ALG_ED25519
+) -> bytes:
     n = server_name.encode("ascii")
     return (
         _common(KIND_SERVER, root, height, prev, nc)
+        + bytes([online_alg])
         + online_key
         + struct.pack(">H", len(n))
         + n
@@ -200,11 +218,18 @@ def parse_body(raw: bytes):
     off = COMMON.size
     f = dict(kind=kind, root=root, height=height, prev=prev, next_commit=nc)
     if kind == KIND_SERVER:
-        if len(raw) < off + 34:
+        if len(raw) < off + 1:
             raise Invalid("short server payload")
-        f["online_key"] = raw[off : off + 32]
-        (n,) = struct.unpack_from(">H", raw, off + 32)
-        off += 34
+        oalg = raw[off]
+        if oalg not in ALGS:
+            raise Invalid("unregistered online_key algorithm")
+        klen = ALGS[oalg][0]
+        if len(raw) < off + 1 + klen + 2:
+            raise Invalid("short server payload")
+        f["online_alg"] = oalg
+        f["online_key"] = raw[off + 1 : off + 1 + klen]
+        (n,) = struct.unpack_from(">H", raw, off + 1 + klen)
+        off += 1 + klen + 2
         name = raw[off : off + n]
         if len(name) != n or not 1 <= n <= 255:
             raise Invalid("bad server_name length")
@@ -252,15 +277,25 @@ def parse_body(raw: bytes):
     return f, off
 
 
-def trailer_len(kind: int, height: int) -> int:
-    if height > 0:
-        return 96
-    return 64 if kind == KIND_SERVER else 0
+def trailer_len(f: dict, raw: bytes, blen: int) -> int:
+    """Trailer length. A server genesis trailer is one signature under online_alg.
+    At h > 0 the trailer is alg || key || sig; its length follows from the algorithm
+    byte, which is checked against the registry before any length is derived."""
+    if f["height"] > 0:
+        if len(raw) <= blen:
+            raise Invalid("missing trailer")
+        alg = raw[blen]
+        if alg not in ALGS:
+            raise Invalid("unregistered rotation-key algorithm")
+        return 1 + ALGS[alg][0] + ALGS[alg][1]
+    if f["kind"] == KIND_SERVER:
+        return ALGS[f["online_alg"]][1]
+    return 0
 
 
 def parse_link(raw: bytes) -> Link:
     f, blen = parse_body(raw)
-    tl = trailer_len(f["kind"], f["height"])
+    tl = trailer_len(f, raw, blen)
     if len(raw) != blen + tl:
         raise Invalid("bad trailer length")
     return Link(body=raw[:blen], trailer=raw[blen:], **f)
@@ -296,10 +331,13 @@ def verify_link(link: Link, parent: Optional[Link]) -> None:
     if link.prev != parent.digest:
         raise Invalid("prev mismatch")
     rp = link.rot_pub
-    assert rp is not None
-    if commitment(rp) != parent.next_commit:
+    ra = link.sig_alg
+    assert rp is not None and ra is not None
+    if commitment(rp, ra) != parent.next_commit:
         raise Invalid("revealed rotation key does not match commitment")
-    if not verify_sig(rp, TAG_LINK + link.body + rp, link.trailer[32:]):
+    if not verify_sig(
+        rp, TAG_LINK + link.body + bytes([ra]) + rp, link.trailer[1 + len(rp) :]
+    ):
         raise Invalid("bad rotation signature")
 
 
@@ -344,7 +382,8 @@ def make_rotation(parent: Link, rot_sk, next_commit: bytes, **payload) -> Link:
             payload["mxid"],
         )
     rp = pub(rot_sk)
-    return parse_link(body + rp + rot_sk.sign(TAG_LINK + body + rp))
+    ra = bytes([ALG_ED25519])
+    return parse_link(body + ra + rp + rot_sk.sign(TAG_LINK + body + ra + rp))
 
 
 # --------------------------------------------------------------------------- epoch events
@@ -609,7 +648,16 @@ def link_json(lnk: Link) -> dict:
         "link_b64u": b64u(lnk.raw),
         "digest_hex": lnk.digest.hex(),
         "next_commit_hex": lnk.next_commit.hex(),
+        "fields": [
+            {"offset": o, "len": n, "field": f, "value": v}
+            for o, n, f, v in layout_rows(lnk)
+        ],
     }
+    if lnk.sig_alg is not None:
+        d["sig_alg"] = lnk.sig_alg
+        d["rotation_key_hex"] = lnk.rot_pub.hex() if lnk.rot_pub else None
+    if lnk.online_alg is not None:
+        d["online_alg"] = lnk.online_alg
     if lnk.height == 0:
         d["principal"] = b64u(lnk.digest)
     return d
@@ -1129,6 +1177,65 @@ def run_checks(A0, A1, B0, U0, U1) -> Checks:
     tampered = parse_link(A1.body[:-1] + b"x" + A1.trailer)
     C.rejects("tampered body fails rotation signature", verify_link, tampered, A0)
 
+    # --- algorithm registry (only 0x01 is defined) --------------------------
+    def parses(raw: bytes) -> None:
+        parse_link(raw)
+
+    C.rejects(
+        "unregistered rotation-key algorithm in trailer",
+        parses,
+        A1.body + b"\x02" + A1.trailer[1:],
+    )
+    C.rejects(
+        "rotation-key algorithm 0x00 in trailer",
+        parses,
+        A1.body + b"\x00" + A1.trailer[1:],
+    )
+    C.rejects(
+        "unregistered online_key algorithm in server body",
+        parses,
+        A0.body[:106] + b"\x02" + A0.body[107:] + A0.trailer,
+    )
+    # Same key bytes under a different algorithm byte do not satisfy the commitment.
+    C.expect(
+        "commitment binds the algorithm byte",
+        commitment(pub(SRV_A_ROT1), 0x01) != commitment(pub(SRV_A_ROT1), 0x02),
+    )
+    wrong_alg_parent = parse_link(
+        server_body(
+            ZERO32,
+            0,
+            ZERO32,
+            commitment(pub(SRV_A_ROT1), 0x02),
+            pub(SRV_A_ONLINE0),
+            "chat.example.org",
+        )
+        + SRV_A_ONLINE0.sign(
+            TAG_LINK
+            + server_body(
+                ZERO32,
+                0,
+                ZERO32,
+                commitment(pub(SRV_A_ROT1), 0x02),
+                pub(SRV_A_ONLINE0),
+                "chat.example.org",
+            )
+        )
+    )
+    relabeled = make_rotation(
+        wrong_alg_parent,
+        SRV_A_ROT1,
+        commitment(pub(SRV_A_ROT2)),
+        online_key=pub(SRV_A_ONLINE1),
+        server_name="chat.example.org",
+    )
+    C.rejects(
+        "right key bytes under a different committed algorithm",
+        verify_link,
+        relabeled,
+        wrong_alg_parent,
+    )
+
     custodian = A0.digest
     mx = "@carol:chat.example.org"
 
@@ -1426,7 +1533,164 @@ def run_checks(A0, A1, B0, U0, U1) -> Checks:
     return C
 
 
+# --------------------------------------------------------------------------- Appendix A text
+
+
+def layout_rows(lnk: Link) -> List[tuple]:
+    b = lnk.body
+    rows: List[tuple] = [
+        (0, 1, "version", f"{b[0]:02x}"),
+        (
+            1,
+            1,
+            "kind",
+            f"{b[1]:02x}  ({'server' if lnk.kind == KIND_SERVER else 'user'})",
+        ),
+        (2, 32, "root", b[2:34].hex()),
+        (34, 8, "height", f"{b[34:42].hex()}  ({lnk.height})"),
+        (42, 32, "prev", b[42:74].hex()),
+        (74, 32, "next_commit", b[74:106].hex()),
+    ]
+    off = 106
+    if lnk.kind == KIND_SERVER:
+        assert lnk.online_key is not None and lnk.server_name is not None
+        klen = len(lnk.online_key)
+        rows += [
+            (off, 1, "online_alg", f"{b[off]:02x}  (Ed25519)"),
+            (off + 1, klen, "online_key", lnk.online_key.hex()),
+            (
+                off + 1 + klen,
+                2,
+                "name_len",
+                f"{len(lnk.server_name):04x}  ({len(lnk.server_name)})",
+            ),
+            (
+                off + 3 + klen,
+                len(lnk.server_name),
+                "server_name",
+                f'"{lnk.server_name}"',
+            ),
+        ]
+    else:
+        assert lnk.custodian is not None and lnk.mxid is not None
+        rows += [(off, 32, "custodian", lnk.custodian.hex())]
+        off += 32
+        rows += [(off, 1, "msk_flag", f"{b[off]:02x}")]
+        off += 1
+        if lnk.msk is not None:
+            rows += [(off, 32, "master_key", lnk.msk.hex())]
+            off += 32
+        rows += [
+            (off, 2, "uid_len", f"{len(lnk.mxid):04x}  ({len(lnk.mxid)})"),
+            (off + 2, len(lnk.mxid), "display_user_id", f'"{lnk.mxid}"'),
+        ]
+    return rows
+
+
+def _layout(lnk: Link) -> List[str]:
+    b = lnk.body
+    out = ["off   len  field            value"]
+    for o, n, name, val in layout_rows(lnk):
+        out.append(f"{o:04x} {n:4d}  {name:<16} {val}")
+    out.append(f"body length {len(b)}; trailer length {len(lnk.trailer)}")
+    return out
+
+
+def _link_block(title: str, lnk: Link, principal: str) -> List[str]:
+    out = [f"#### {title}", "", "```text", *_layout(lnk), "```", ""]
+    out.append(f"- Digest $D$: `{lnk.digest.hex()}`")
+    if lnk.height == 0:
+        out.append(f"- Principal: `{principal}`")
+    if lnk.height > 0:
+        assert lnk.rot_pub is not None and lnk.sig_alg is not None
+        klen = len(lnk.rot_pub)
+        out += [
+            f"- Trailer, `sig_alg`: `{lnk.sig_alg:02x}` (Ed25519)",
+            f"- Trailer, revealed key: `{lnk.rot_pub.hex()}`",
+            "- Trailer, signature:",
+            f"  `{lnk.trailer[1 + klen :].hex()}`",
+        ]
+    elif lnk.kind == KIND_SERVER:
+        out += ["- Trailer (signature):", f"  `{lnk.trailer.hex()}`"]
+    else:
+        out.append("- Trailer: none")
+    out += ["- Full link, base64url:", f"  `{b64u(lnk.raw)}`", ""]
+    return out
+
+
+def burn_conflict(A0: Link, U0: Link) -> Link:
+    """Second height-1 link of Alice's chain, signed with rotation key 1 again (section 4.2)."""
+    return make_rotation(
+        U0,
+        USR_ROT1,
+        commitment(pub(sk_from_seed(seed(0x23)))),
+        custodian=A0.digest,
+        msk=pub(USR_MSK),
+        mxid="@alice:chat.example.org",
+    )
+
+
+def appendix_a_text() -> str:
+    A0, A1, B0, U0, U1 = build_fixtures()
+    conflict = burn_conflict(A0, U0)
+    keys = [
+        ("Server A online key, height 0", "01", SRV_A_ONLINE0),
+        ("Server A rotation key 1", "02", SRV_A_ROT1),
+        ("Server A online key, height 1", "03", SRV_A_ONLINE1),
+        ("Server A rotation key 2", "04", SRV_A_ROT2),
+        ("Server B online key, height 0", "11", SRV_B_ONLINE0),
+        ("Server B rotation key 1", "12", SRV_B_ROT1),
+        ("Alice rotation key 1 (client-generated)", "21", USR_ROT1),
+        ("Alice rotation key 2", "22", USR_ROT2),
+        ("Alice cross-signing master key", "2f", USR_MSK),
+    ]
+    out = ["### A.1 Keys", "", "<!-- markdownlint-disable MD013 -->", ""]
+    out += ["| Role | Seed byte | Ed25519 public key |", "| --- | --- | --- |"]
+    out += [f"| {r} | `{sd}` | `{pub(k).hex()}` |" for r, sd, k in keys]
+    out += ["", "<!-- markdownlint-enable MD013 -->", ""]
+    out += ["### A.2 Commitments", ""]
+    out += [
+        '$C = \\text{BLAKE3}(\\texttt{"matrix-cygnus-rot-v2\\textbackslash 0"} '
+        "\\parallel \\texttt{sig\\_alg} \\parallel K)$, with `sig_alg` = `01` for every key here.",
+        "",
+        "<!-- markdownlint-disable MD013 -->",
+        "",
+        "| Key | $C$ |",
+        "| --- | --- |",
+    ]
+    cs = [
+        (keys[1][0], SRV_A_ROT1),
+        (keys[3][0], SRV_A_ROT2),
+        (keys[5][0], SRV_B_ROT1),
+        (keys[6][0], USR_ROT1),
+        (keys[7][0], USR_ROT2),
+    ]
+    out += [f"| {r} | `{commitment(pub(k)).hex()}` |" for r, k in cs]
+    out += ["", "<!-- markdownlint-enable MD013 -->", "", "### A.3 Links", ""]
+    out += _link_block("Server A genesis ($h = 0$)", A0, "~" + b64u(A0.digest))
+    out += _link_block("Server A rotation ($h = 1$, new online key)", A1, "")
+    out += _link_block("Server B genesis ($h = 0$)", B0, "~" + b64u(B0.digest))
+    out += _link_block(
+        "Alice genesis ($h = 0$, client-supplied commitment, custodian A)",
+        U0,
+        "@" + b64u(U0.digest),
+    )
+    out += _link_block("Alice moves to server B ($h = 1$)", U1, "")
+    out += [
+        "### A.4 Burn branch",
+        "",
+        "The second height-1 link in the §4.2 example, signed with Alice's rotation key 1 a second time. It commits to the key",
+        "with seed byte `23`.",
+        "",
+    ]
+    out += _link_block("Alice, conflicting $h = 1$", conflict, "")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
 def main():
+    if "--appendix-a" in sys.argv:
+        sys.stdout.write(appendix_a_text())
+        return
     A0, A1, B0, U0, U1 = build_fixtures()
     fixtures = {
         "seeds": {
@@ -1467,6 +1731,7 @@ def main():
             "B0_server_genesis": link_json(B0),
             "U0_user_genesis": link_json(U0),
             "U1_user_migration": link_json(U1),
+            "U1b_user_conflict": link_json(burn_conflict(A0, U0)),
         },
         "principals": {
             "server_A": "~" + b64u(A0.digest),
