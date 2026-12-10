@@ -213,7 +213,7 @@ pub fn sign_custodian(
     insert_signature(
         event,
         custodian,
-        &format!("ed25519:{height}"),
+        &crate::server_key_id(height),
         &signature.to_bytes(),
     )
 }
@@ -246,7 +246,7 @@ pub fn verify_custodian_signature(
     height: u64,
     public_key: &[u8; 32],
 ) -> Result<(), Error> {
-    let signature = signature_entry(event, custodian, &format!("ed25519:{height}"))?;
+    let signature = signature_entry(event, custodian, &crate::server_key_id(height))?;
     crate::link::verify(public_key, &signing_bytes(event)?, &signature)
 }
 

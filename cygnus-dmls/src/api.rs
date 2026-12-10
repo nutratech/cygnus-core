@@ -514,6 +514,37 @@ pub fn plan_merge(
     }
 }
 
+/// `dmlsMembers`: the `principal:device_id` members of one held branch.
+///
+/// A registry builder uses this to include the members of the branches a
+/// Commit or merge resolves, including those the Commit removes, before it
+/// also scopes to the resulting tree. A group that is not loaded or a branch
+/// that is not held is a retryable `deferred` status, not an error.
+///
+/// # Errors
+///
+/// [`ApiError`] for a bad group id or commit id, or an MLS failure.
+pub fn members(registry: &Registry, group_id: &str, commit_id: &str) -> ApiResult {
+    let id = decode32(group_id, "group_id")?;
+    let commit = decode32(commit_id, "commit_id")?;
+    let Some(entry) = registry.get(&id) else {
+        return reason("deferred", "missing_base_state");
+    };
+    let Some(branch) = entry.branch(&commit) else {
+        return reason("deferred", "missing_base_state");
+    };
+    let mut members = branch
+        .group()
+        .members()
+        .map(|member| engine::member_of(&member.credential))
+        .collect::<Result<Vec<_>, _>>()?;
+    members.sort_by_key(MemberKey::to_wire);
+    text(&obj([
+        ("status", Value::from("ok")),
+        ("members", members_value(&members)),
+    ]))
+}
+
 /// `dmlsCommitMembers`: the `principal:device_id` members of the resulting
 /// tree in a Commit's `group_info`, without touching any held group.
 ///
@@ -1229,6 +1260,58 @@ mod tests {
         assert!(keys.iter().any(|key| key.starts_with(&principal(1))));
         assert!(keys.iter().any(|key| key.starts_with(&principal(2))));
         assert_eq!(keys.len(), 2);
+    }
+
+    #[test]
+    fn members_reads_each_held_branch_before_and_after_a_change() {
+        let mut alice = Registry::new();
+        let created = json(&create_group(&mut alice, &identity(1, "A1"), &seed(1), ROOM).unwrap());
+        let group = s(&created, "groupId");
+        let base = s(&created, "commitId");
+        let kp = json(&key_package(&identity(2, "B1"), &seed(2)).unwrap());
+        let package = s(kp.get("content").unwrap(), "key_package");
+        let ops = format!(r#"{{"keyPackage":"{package}","op":"add"}}"#);
+        let out = json(&commit(&mut alice, &group, &seed(1), &ops, None).unwrap());
+
+        let branch_members = |commit_id: &str| -> Vec<String> {
+            let value = json(&members(&alice, &group, commit_id).unwrap());
+            assert_eq!(s(&value, "status"), "ok");
+            match value.get("members") {
+                Some(Value::Array(list)) => list
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+                _ => panic!("members"),
+            }
+        };
+        let before = branch_members(&base);
+        let after = branch_members(&s(&out, "commitId"));
+        assert_eq!(before.len(), 1);
+        assert_eq!(after.len(), 2);
+        assert!(before[0].starts_with(&principal(1)));
+        assert!(after.iter().any(|key| key.starts_with(&principal(1))));
+        assert!(after.iter().any(|key| key.starts_with(&principal(2))));
+    }
+
+    #[test]
+    fn members_defers_for_an_unheld_commit_or_group() {
+        let mut alice = Registry::new();
+        let created = json(&create_group(&mut alice, &identity(1, "A1"), &seed(1), ROOM).unwrap());
+        let group = s(&created, "groupId");
+        let commit_id = s(&created, "commitId");
+
+        // The group is held but the commit is not, e.g. it was evicted.
+        let unheld = B64.encode([0xEEu8; 32]);
+        let result = json(&members(&alice, &group, &unheld).unwrap());
+        assert_eq!(s(&result, "status"), "deferred");
+        assert_eq!(s(&result, "reason"), "missing_base_state");
+
+        // A well-formed group id that is not loaded is likewise retryable.
+        forget(&mut alice, &group).unwrap();
+        let result = json(&members(&alice, &group, &commit_id).unwrap());
+        assert_eq!(s(&result, "status"), "deferred");
+        assert_eq!(s(&result, "reason"), "missing_base_state");
     }
 
     #[test]

@@ -159,7 +159,9 @@ def sign(ev: dict, server: str, height: int, sk) -> dict:
     e.pop("unsigned", None)
     e["hashes"] = {"sha256": content_hash(e)}
     sigs = e.setdefault("signatures", {})
-    sigs[server] = {f"ed25519:{height}": p.b64u(sk.sign(signing_input(e)))}
+    sigs[server] = {
+        f"{p.ALG_NAMES[p.ALG_ED25519]}:{height}": p.b64u(sk.sign(signing_input(e)))
+    }
     return e
 
 

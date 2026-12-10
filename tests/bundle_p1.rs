@@ -72,7 +72,7 @@ fn p1_create_rejects_a_modified_required_signature() {
     let server_signer = signatures
         .as_object_mut()
         .unwrap()
-        .get_mut("~1AreHGP7Cv7EMZkhE3ChnfH_mR6pqDmBL9CPpBr87yA")
+        .get_mut("~xD8vPVilD8_1coK-pWeu98PQBidbrsG1La56uLkK0to")
         .unwrap();
     let signature = server_signer
         .as_object_mut()

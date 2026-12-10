@@ -32,9 +32,7 @@
       "status": "open_problem_1",
       "executable": true,
       "harness": "proposals/pid_pdu.py",
-      "vectors": [
-        "G2 lagging and advanced tips accepted in two disjoint views of one chain, no local cross-check"
-      ],
+      "vectors": ["G2 lagging and advanced tips accepted in two disjoint views of one chain, no local cross-check"],
       "preconditions": [
         "Two views share no event DAG or relay path during the relevant interval.",
         "The same principal is presented with a different valid chain tip in each view."
@@ -69,9 +67,7 @@
         "A room has an accepted finality checkpoint H.",
         "A server later returns from a partition with legitimate events on a branch that diverged before H."
       ],
-      "attack": [
-        "Attempt to admit the late branch into current room state after H has been finalized."
-      ],
+      "attack": ["Attempt to admit the late branch into current room state after H has been finalized."],
       "expected_current_behavior": "The finality proposal's ancestry rule permits ancestors for backfill but rejects a competing fork that is neither a descendant nor an ancestor of H. Such a branch cannot contribute new post-checkpoint state under that rule; the availability cost is loss of late-branch state merging.",
       "test_scope": "Candidate mitigation tradeoff; not specified by MSC-00FC. Not executable until finality is modelled."
     },

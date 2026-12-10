@@ -71,3 +71,45 @@ fn tampered_body_fails_rotation_signature() {
     let tampered = Link::parse(&[body, rotation.trailer.clone()].concat()).unwrap();
     assert_eq!(tampered.verify_successor(&genesis), Err(Error::Signature));
 }
+
+#[test]
+fn unregistered_rotation_key_algorithm_is_rejected_before_length_is_derived() {
+    let rotation = link("A1_server_rotation");
+    for alg in [0x00u8, 0x02, 0xff] {
+        let mut bytes = rotation.to_bytes();
+        let at = rotation.body_bytes.len();
+        bytes[at] = alg;
+        assert_eq!(Link::parse(&bytes), Err(Error::Algorithm(alg)));
+    }
+}
+
+#[test]
+fn unregistered_online_algorithm_is_rejected() {
+    let genesis = link("A0_server_genesis");
+    let mut bytes = genesis.to_bytes();
+    bytes[106] = 0x02;
+    assert_eq!(Link::parse(&bytes), Err(Error::Algorithm(0x02)));
+}
+
+#[test]
+fn commitment_binds_the_algorithm_byte() {
+    use cygnus_core::commitment_with_alg;
+    let key = [7u8; 32];
+    assert_ne!(
+        commitment_with_alg(0x01, &key),
+        commitment_with_alg(0x02, &key)
+    );
+}
+
+#[test]
+fn vectors_expose_the_algorithm_fields() {
+    let text = std::fs::read_to_string("tests/vectors/pid_vectors.json").unwrap();
+    let v = Value::parse(&text).unwrap();
+    let rot = v
+        .get("links")
+        .and_then(|l| l.get("A1_server_rotation"))
+        .unwrap();
+    assert_eq!(rot.get("sig_alg").and_then(Value::as_u64), Some(1));
+    assert_eq!(rot.get("online_alg").and_then(Value::as_u64), Some(1));
+    assert_eq!(rot.get("trailer_len").and_then(Value::as_u64), Some(97));
+}
