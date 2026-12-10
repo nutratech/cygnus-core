@@ -17,10 +17,10 @@ maintained here.
 | ---------------------- | -------------------------------- | ------------------------------------------------------------------ |
 | `pid_vectors.json`     | `proposals/pid_vectors.json`     | `bab6a9fc654d21309d8e3efc5ac08772e2958fb1d39d5939b4a28125d29b3fb9` |
 | `pid_pdu_vectors.json` | `proposals/pid_pdu_vectors.json` | `3bb1e4b7b7eafd30ed0dbdf7eda08f53a3cb94e88b703cd3c1a28dd9df604f2d` |
-| `pid_known_gaps.json`  | `proposals/pid_known_gaps.json`  | `61159a3aac4536fc85d62c86a5acbda0d438c05920b5d60ee2a678d42c9cc9cb` |
+| `pid_known_gaps.json`  | `proposals/pid_known_gaps.json`  | `b92611cb39f9d3ca97aac6f9c66a5b172fe2516dc5b12b9a29907cbefbcaf18a` |
 
 - Source: `https://gitlab.com/wombat-foundation/proposals` (or the
-  `../proposals` checkout), commit `8b9c90344f6a5add1e49c57b730e9d71dd702184`.
+  `../proposals` checkout), commit `226f81e2ec67945b046b2de5c30717f794958768`.
 - License: Apache License 2.0. See `LICENSE-APACHE`, copied from the source
   repository's `LICENSE`.
 - Regenerating: the vectors are produced by `proposals/pid_ref.py` and
