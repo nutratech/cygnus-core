@@ -425,8 +425,9 @@ pub fn dmls_has_group(group_id_json: &str) -> Result<bool, JsError> {
 /// List the `principal:device_id` members of one held branch.
 ///
 /// Returns `{status:"ok", members}` or `{status:"deferred", reason:
-/// "missing_base_state"}` when the branch is not held. A registry builder uses
-/// this to include the members of the branches a Commit or merge resolves.
+/// "missing_base_state"}` when the group or branch is not held. A registry
+/// builder uses this to include the members of the branches a Commit or merge
+/// resolves.
 ///
 /// # Errors
 /// Throws for a malformed group id or commit id, or an MLS failure.

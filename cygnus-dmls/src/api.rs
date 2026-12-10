@@ -518,19 +518,18 @@ pub fn plan_merge(
 ///
 /// A registry builder uses this to include the members of the branches a
 /// Commit or merge resolves, including those the Commit removes, before it
-/// also scopes to the resulting tree. A branch that is not held is a retryable
-/// `deferred` status, not an error.
+/// also scopes to the resulting tree. A group that is not loaded or a branch
+/// that is not held is a retryable `deferred` status, not an error.
 ///
 /// # Errors
 ///
 /// [`ApiError`] for a bad group id or commit id, or an MLS failure.
 pub fn members(registry: &Registry, group_id: &str, commit_id: &str) -> ApiResult {
     let id = decode32(group_id, "group_id")?;
-    let entry = registry.get(&id).ok_or(ApiError {
-        code: "unknown_group",
-        detail: String::new(),
-    })?;
     let commit = decode32(commit_id, "commit_id")?;
+    let Some(entry) = registry.get(&id) else {
+        return reason("deferred", "missing_base_state");
+    };
     let Some(branch) = entry.branch(&commit) else {
         return reason("deferred", "missing_base_state");
     };
@@ -1291,7 +1290,28 @@ mod tests {
         assert_eq!(before.len(), 1);
         assert_eq!(after.len(), 2);
         assert!(before[0].starts_with(&principal(1)));
+        assert!(after.iter().any(|key| key.starts_with(&principal(1))));
         assert!(after.iter().any(|key| key.starts_with(&principal(2))));
+    }
+
+    #[test]
+    fn members_defers_for_an_unheld_commit_or_group() {
+        let mut alice = Registry::new();
+        let created = json(&create_group(&mut alice, &identity(1, "A1"), &seed(1), ROOM).unwrap());
+        let group = s(&created, "groupId");
+        let commit_id = s(&created, "commitId");
+
+        // The group is held but the commit is not, e.g. it was evicted.
+        let unheld = B64.encode([0xEEu8; 32]);
+        let result = json(&members(&alice, &group, &unheld).unwrap());
+        assert_eq!(s(&result, "status"), "deferred");
+        assert_eq!(s(&result, "reason"), "missing_base_state");
+
+        // A well-formed group id that is not loaded is likewise retryable.
+        forget(&mut alice, &group).unwrap();
+        let result = json(&members(&alice, &group, &commit_id).unwrap());
+        assert_eq!(s(&result, "status"), "deferred");
+        assert_eq!(s(&result, "reason"), "missing_base_state");
     }
 
     #[test]
